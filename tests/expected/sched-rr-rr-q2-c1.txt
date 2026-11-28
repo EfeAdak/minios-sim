@@ -4,6 +4,9 @@ Gantt (RR):
 PID      Waiting Response  Turnaround  Completion
 P1             7        0          12          12
 P2             7        3          10          10
+Average waiting time: 7.00
+Average response time: 1.50
+Average turnaround time: 11.00
 CPU utilization: 66.67%
 Throughput: 16.67 processes/100 ticks
 Context switches: 4 (cost 1, overhead 4 ticks)

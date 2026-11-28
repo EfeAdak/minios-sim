@@ -5,6 +5,9 @@ PID      Waiting Response  Turnaround  Completion
 P1             3        3           9           9
 P2             0        0           2           2
 P3             1        1           2           3
+Average waiting time: 1.33
+Average response time: 1.33
+Average turnaround time: 4.33
 CPU utilization: 100.00%
 Throughput: 33.33 processes/100 ticks
 Context switches: 2 (cost 0, overhead 0 ticks)

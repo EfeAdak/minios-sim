@@ -65,6 +65,24 @@ The course guide does not define detailed context-switch rules, so the simulator
 - The last output line reports the number of switches and the total overhead:
   `Context switches: N (cost C, overhead N*C ticks)`.
 
+## Output Metrics
+
+After the per-process table, the simulator prints:
+
+| Line                      | Definition                                                        |
+|---------------------------|-------------------------------------------------------------------|
+| `Average waiting time`    | Mean of the per-process `Waiting` column                          |
+| `Average response time`   | Mean of the per-process `Response` column                         |
+| `Average turnaround time` | Mean of the per-process `Turnaround` column                       |
+| `CPU utilization`         | Process execution ticks / total ticks × 100                       |
+| `Throughput`              | Completed processes / total ticks × 100                           |
+| `Context switches`        | Switch count, cost per switch, and total overhead                 |
+
+All averages and rates are printed with two decimal places.
+They follow every policy and context-switch cost, because they are derived from the per-process values shown above.
+In code, `sched_run()` can return all of these values in a `SchedMetrics` structure (`src/sched/sched.h`)
+so that other features can reuse them without parsing the text output.
+
 To remove compiled files:
 
 ```bash
@@ -100,6 +118,7 @@ Its expected FCFS output is stored in `tests/expected/sched-io-fcfs.txt`, comput
 
 - P1: waiting 0, response 0, turnaround 5, completion 5
 - P2: waiting 1, response 1, turnaround 2, completion 3
+- Averages: waiting (0+1)/2 = 0.50, response (0+1)/2 = 0.50, turnaround (5+2)/2 = 3.50
 - CPU utilization: 4 busy ticks / 5 ticks = 80.00%
 - Throughput: 2 processes / 5 ticks = 40.00 processes/100 ticks
 - Context switches: 2 (P1 to P2, then P2 to P1 after the idle gap), cost 0

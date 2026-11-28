@@ -103,7 +103,8 @@ int sched_run(
     size_t count,
     SchedulingPolicy policy,
     int quantum,
-    int cs_cost
+    int cs_cost,
+    SchedMetrics *metrics
 ) {
     if (processes == NULL || count == 0 ||
         quantum <= 0 || cs_cost < 0)
@@ -298,14 +299,62 @@ int sched_run(
                p->completion);
     }
 
-    printf("CPU utilization: %.2f%%\n",
-           100.0 * busy_ticks / time);
+    SchedMetrics m;
+    sched_compute_metrics(processes, count, time, busy_ticks,
+                          cs_count, cs_cost, &m);
+
+    printf("Average waiting time: %.2f\n", m.avg_waiting);
+    printf("Average response time: %.2f\n", m.avg_response);
+    printf("Average turnaround time: %.2f\n", m.avg_turnaround);
+
+    printf("CPU utilization: %.2f%%\n", m.cpu_utilization);
 
     printf("Throughput: %.2f processes/100 ticks\n",
-           100.0 * count / time);
+           m.throughput);
 
     printf("Context switches: %d (cost %d, overhead %lld ticks)\n",
-           cs_count, cs_cost, (long long)cs_count * cs_cost);
+           m.context_switches, cs_cost, m.cs_overhead);
+
+    if (metrics != NULL)
+        *metrics = m;
 
     return 0;
+}
+
+void sched_compute_metrics(
+    const Process *processes,
+    size_t count,
+    int total_time,
+    int busy_time,
+    int context_switches,
+    int cs_cost,
+    SchedMetrics *metrics
+) {
+    long long waiting = 0;
+    long long response = 0;
+    long long turnaround = 0;
+
+    for (size_t i = 0; i < count; ++i) {
+        const Process *p = &processes[i];
+
+        waiting += p->waiting_time;
+        response += p->first_dispatch - p->arrival;
+        turnaround += p->completion - p->arrival;
+    }
+
+    double n = (double)count;
+
+    metrics->avg_waiting = count ? (double)waiting / n : 0.0;
+    metrics->avg_response = count ? (double)response / n : 0.0;
+    metrics->avg_turnaround = count ? (double)turnaround / n : 0.0;
+
+    metrics->cpu_utilization =
+        total_time ? 100.0 * busy_time / total_time : 0.0;
+    metrics->throughput =
+        total_time ? 100.0 * n / total_time : 0.0;
+
+    metrics->total_time = total_time;
+    metrics->busy_time = busy_time;
+    metrics->context_switches = context_switches;
+    metrics->cs_overhead = (long long)context_switches * cs_cost;
 }

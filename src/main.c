@@ -101,7 +101,7 @@ int main(int argc, char *argv[]) {
     }
 
     int result = sched_run(
-        processes, count, policy, quantum, cs_cost
+        processes, count, policy, quantum, cs_cost, NULL
     );
 
     sched_free_processes(processes, count);

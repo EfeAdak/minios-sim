@@ -55,12 +55,40 @@ void sched_free_processes(
     size_t count
 );
 
+// Aggregate results of one simulation run
+// (reusable by callers, e.g. a future --compare mode).
+typedef struct {
+    double avg_waiting;
+    double avg_response;
+    double avg_turnaround;
+    double cpu_utilization;   // percent
+    double throughput;        // processes per 100 ticks
+
+    int total_time;
+    int busy_time;
+    int context_switches;
+    long long cs_overhead;    // context_switches * cs_cost
+} SchedMetrics;
+
+// Fills `metrics` from completed processes and run totals.
+void sched_compute_metrics(
+    const Process *processes,
+    size_t count,
+    int total_time,
+    int busy_time,
+    int context_switches,
+    int cs_cost,
+    SchedMetrics *metrics
+);
+
+// `metrics` may be NULL; when given, it receives the run's results.
 int sched_run(
     Process *processes,
     size_t count,
     SchedulingPolicy policy,
     int quantum,
-    int cs_cost
+    int cs_cost,
+    SchedMetrics *metrics
 );
 
 int sched_select_fcfs(const Process *processes, size_t count);

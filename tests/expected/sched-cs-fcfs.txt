@@ -4,6 +4,9 @@ Gantt (FCFS):
 PID      Waiting Response  Turnaround  Completion
 P1             0        0           3           3
 P2             0        0           1           5
+Average waiting time: 0.00
+Average response time: 0.00
+Average turnaround time: 2.00
 CPU utilization: 60.00%
 Throughput: 40.00 processes/100 ticks
 Context switches: 1 (cost 0, overhead 0 ticks)
