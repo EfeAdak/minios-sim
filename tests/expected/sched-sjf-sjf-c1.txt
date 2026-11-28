@@ -1,0 +1,10 @@
+Gantt (SJF):
+ [0-2:P2] [2-3:CS] [3-4:P3] [4-5:CS] [5-11:P1]
+
+PID      Waiting Response  Turnaround  Completion
+P1             5        5          11          11
+P2             0        0           2           2
+P3             2        2           3           4
+CPU utilization: 81.82%
+Throughput: 27.27 processes/100 ticks
+Context switches: 2 (cost 1, overhead 2 ticks)

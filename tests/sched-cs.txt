@@ -1,0 +1,5 @@
+# pid arrival priority bursts
+# P1 returns from I/O while it was the last process on the CPU (no switch);
+# P2 arrives after an idle gap and replaces P1 (one switch).
+P1 0 1 1 1 1
+P2 4 1 1

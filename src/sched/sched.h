@@ -59,7 +59,8 @@ int sched_run(
     Process *processes,
     size_t count,
     SchedulingPolicy policy,
-    int quantum
+    int quantum,
+    int cs_cost
 );
 
 int sched_select_fcfs(const Process *processes, size_t count);

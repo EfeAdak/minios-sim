@@ -79,13 +79,19 @@ static int select_process(
     return sched_select_fcfs(processes, count);
 }
 
+// Gantt marker for a context-switch segment
+// (-1 is IDLE, -2 is "no segment yet").
+#define SEGMENT_CS (-3)
+
 static void print_segment(
     const Process *processes,
     int running,
     int start,
     int end
 ) {
-    if (running == -1)
+    if (running == SEGMENT_CS)
+        printf(" [%d-%d:CS]", start, end);
+    else if (running == -1)
         printf(" [%d-%d:IDLE]", start, end);
     else
         printf(" [%d-%d:%s]",
@@ -96,9 +102,11 @@ int sched_run(
     Process *processes,
     size_t count,
     SchedulingPolicy policy,
-    int quantum
+    int quantum,
+    int cs_cost
 ) {
-    if (processes == NULL || count == 0 || quantum <= 0)
+    if (processes == NULL || count == 0 ||
+        quantum <= 0 || cs_cost < 0)
         return -1;
 
     int time = 0;
@@ -107,6 +115,13 @@ int sched_run(
     int segment_start = 0;
     int busy_ticks = 0;
     int quantum_used = 0;
+
+    // Context switching: last_run is the process that
+    // last held the CPU; cs_left counts the remaining
+    // switch-overhead ticks before `running` executes.
+    int last_run = -1;
+    int cs_left = 0;
+    int cs_count = 0;
 
     size_t completed = 0;
     unsigned long ready_sequence = 0;
@@ -125,9 +140,10 @@ int sched_run(
         }
 
         // 3. SRTF and Priority preemption
+        //    (a context switch in progress is not interrupted)
         if ((policy == POLICY_SRTF ||
              policy == POLICY_PRIORITY) &&
-            running != -1) {
+            running != -1 && cs_left == 0) {
 
             int candidate =
                 select_process(processes, count, policy);
@@ -149,8 +165,12 @@ int sched_run(
             }
 
             if (should_preempt) {
-                enter_ready(&processes[running],
-                            time, &ready_sequence);
+                // A process that has only been switched in
+                // (never executed) is still READY and keeps
+                // its original place in the ready queue.
+                if (processes[running].state == STATE_RUNNING)
+                    enter_ready(&processes[running],
+                                time, &ready_sequence);
 
                 running = -1;
             }
@@ -168,26 +188,50 @@ int sched_run(
         }
 
         // 5. Dispatch
+        int cs_started = 0;
+
         if (running == -1) {
             running =
                 select_process(processes, count, policy);
 
             if (running != -1) {
-                Process *p = &processes[running];
+                // Switching to a different process than
+                // the one that last ran costs cs_cost ticks.
+                // The incoming process stays READY until
+                // the switch completes.
+                if (last_run != -1 && last_run != running) {
+                    ++cs_count;
+                    cs_left = cs_cost;
+                    cs_started = 1;
+                }
 
-                p->waiting_time +=
-                    time - p->ready_entered_at;
-
-                if (p->first_dispatch == -1)
-                    p->first_dispatch = time;
-
-                p->state = STATE_RUNNING;
+                last_run = running;
                 quantum_used = 0;
             }
         }
 
+        // 5b. Start execution (READY -> RUNNING) once no
+        //     switch is pending; the switch time is part
+        //     of the READY waiting period.
+        if (running != -1 && cs_left == 0 &&
+            processes[running].state == STATE_READY) {
+
+            Process *p = &processes[running];
+
+            p->waiting_time += time - p->ready_entered_at;
+
+            if (p->first_dispatch == -1)
+                p->first_dispatch = time;
+
+            p->state = STATE_RUNNING;
+        }
+
         // 6. Gantt chart
-        if (running != previous_running) {
+        //    (back-to-back switches stay separate segments)
+        int shown = cs_left > 0 ? SEGMENT_CS : running;
+
+        if (shown != previous_running ||
+            (cs_started && cs_left > 0)) {
             if (previous_running != -2) {
                 print_segment(processes,
                               previous_running,
@@ -195,7 +239,7 @@ int sched_run(
             }
 
             segment_start = time;
-            previous_running = running;
+            previous_running = shown;
         }
 
         // 7. Advance I/O
@@ -206,8 +250,10 @@ int sched_run(
                 --p->remaining;
         }
 
-        // 8. Execute one CPU tick
-        if (running != -1) {
+        // 8. Execute one CPU tick (or one switch tick)
+        if (cs_left > 0) {
+            --cs_left;
+        } else if (running != -1) {
             Process *p = &processes[running];
 
             ++busy_ticks;
@@ -257,6 +303,9 @@ int sched_run(
 
     printf("Throughput: %.2f processes/100 ticks\n",
            100.0 * count / time);
+
+    printf("Context switches: %d (cost %d, overhead %lld ticks)\n",
+           cs_count, cs_cost, (long long)cs_count * cs_cost);
 
     return 0;
 }

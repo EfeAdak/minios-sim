@@ -1,0 +1,9 @@
+Gantt (FCFS):
+ [0-2:P1] [2-3:CS] [3-4:P2] [4-5:CS] [5-6:P1]
+
+PID      Waiting Response  Turnaround  Completion
+P1             1        0           6           6
+P2             2        2           3           4
+CPU utilization: 66.67%
+Throughput: 33.33 processes/100 ticks
+Context switches: 2 (cost 1, overhead 2 ticks)

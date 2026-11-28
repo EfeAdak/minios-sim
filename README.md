@@ -23,17 +23,47 @@ MiniOS-Sim is a command-line operating systems simulator developed in C11 for th
 
 ```bash
 make
-./minios sched [-a fcfs|sjf|srtf|priority|rr] [-q quantum] <input-file>
+./minios sched [-a fcfs|sjf|srtf|priority|rr] [-q quantum] [-c cs-cost] <input-file>
 ```
 
 The scheduling policy defaults to `fcfs`. The `-q` option (default `4`) is only accepted with `-a rr`.
+The `-c` option sets the context-switch cost in ticks (default `0`, any non-negative integer, all policies).
 Running `./minios` without arguments prints the usage line and exits with status 1.
 
-Example:
+Examples:
 
 ```bash
 ./minios sched -a fcfs tests/sched-io.txt
+./minios sched -a fcfs -c 1 tests/sched-io.txt
+./minios sched -a rr -q 2 -c 1 tests/sched-rr.txt
 ```
+
+## Context Switching
+
+The course guide does not define detailed context-switch rules, so the simulator uses the following:
+
+- A context switch happens when the CPU is dispatched to a process **different from the last process that ran**.
+  This includes switches after an IDLE gap.
+- No switch is counted for the very first dispatch or when the same process gets the CPU again,
+  for example after its own I/O or after an RR quantum expires with no other ready process.
+- Each switch takes `cs-cost` ticks and is shown as `[start-end:CS]` in the Gantt chart.
+  Switches are counted even when the cost is `0`. In that case they take no time and no `CS` segment is drawn.
+- A switch cannot be interrupted. Arrivals and I/O completions are still processed on every tick during the switch,
+  so processes join the ready queue at their real times and I/O keeps progressing.
+- The incoming process stays `READY` for the whole switch and becomes `RUNNING` on the first tick it executes.
+  Its READY waiting time, and priority aging, therefore continue during the switch.
+- SRTF/Priority preemption is checked again as soon as the switch ends. If a better process arrived during
+  the switch, it preempts the incoming process before that process runs, which costs another switch.
+  The preempted process never ran, so it keeps its original place in the ready queue.
+  Back-to-back switches are drawn as separate `CS` segments.
+- An RR quantum only counts execution ticks, never switch ticks.
+- Metrics:
+  - **Waiting** includes the switch time spent before the process runs, so `turnaround = CPU + I/O + waiting` still holds.
+  - **Response** is measured to the first tick the process actually executes.
+  - **CPU utilization** counts only process execution ticks as busy. Switch overhead counts toward total time but not busy time.
+  - **Throughput** uses the total simulated time, including switch overhead.
+- The last output line reports the number of switches and the total overhead:
+  `Context switches: N (cost C, overhead N*C ticks)`.
 
 To remove compiled files:
 
@@ -72,6 +102,7 @@ Its expected FCFS output is stored in `tests/expected/sched-io-fcfs.txt`, comput
 - P2: waiting 1, response 1, turnaround 2, completion 3
 - CPU utilization: 4 busy ticks / 5 ticks = 80.00%
 - Throughput: 2 processes / 5 ticks = 40.00 processes/100 ticks
+- Context switches: 2 (P1 to P2, then P2 to P1 after the idle gap), cost 0
 
 To rebuild and verify from a clean state:
 
@@ -83,6 +114,30 @@ make
 
 The test passes when `diff` prints nothing and exits with status 0 (check with `echo $?`).
 Any difference is shown as a unified diff (`-` expected, `+` actual).
+
+### All expected-output tests
+
+Every file in `tests/expected/` was computed by hand. To run all of them:
+
+```bash
+make clean
+make
+bash tests/run-sched-tests.sh
+```
+
+| Expected file             | Command                                          | What it checks                                         |
+|---------------------------|--------------------------------------------------|--------------------------------------------------------|
+| `sched-io-fcfs.txt`       | `./minios sched -a fcfs tests/sched-io.txt`      | FCFS with I/O, cost 0                                  |
+| `sched-io-fcfs-c1.txt`    | `./minios sched -a fcfs -c 1 tests/sched-io.txt` | I/O completes during a switch; idle gap disappears     |
+| `sched-cs-fcfs.txt`       | `./minios sched -a fcfs tests/sched-cs.txt`      | Switch counted at cost 0, no `CS` segment              |
+| `sched-cs-fcfs-c2.txt`    | `./minios sched -a fcfs -c 2 tests/sched-cs.txt` | No switch on same-process return; switch after IDLE    |
+| `sched-sjf-sjf.txt`       | `./minios sched -a sjf tests/sched-sjf.txt`      | SJF, cost 0                                            |
+| `sched-sjf-sjf-c1.txt`    | `./minios sched -a sjf -c 1 tests/sched-sjf.txt` | SJF with switch cost 1                                 |
+| `sched-priority-priority-c1.txt` | `./minios sched -a priority -c 1 tests/sched-priority.txt` | Priority preemption with switch cost |
+| `sched-srtf-srtf-c2.txt`  | `./minios sched -a srtf -c 2 tests/sched-srtf.txt` | Arrival during a switch, preemption after the switch |
+| `sched-rr-rr-q2-c1.txt`   | `./minios sched -a rr -q 2 -c 1 tests/sched-rr.txt` | Quantum excludes switch ticks                       |
+
+The script prints `PASS`/`FAIL` for each case plus a unified diff for any failure, and exits with status 0 only when all cases pass.
 
 ## Project Status
 

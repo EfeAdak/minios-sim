@@ -1,0 +1,10 @@
+Gantt (SRTF):
+ [0-2:P1] [2-4:CS] [4-6:CS] [6-7:P3] [7-9:CS] [9-12:P2] [12-14:CS] [14-19:P1]
+
+PID      Waiting Response  Turnaround  Completion
+P1            12        0          19          19
+P2             7        7          10          12
+P3             3        3           4           7
+CPU utilization: 57.89%
+Throughput: 15.79 processes/100 ticks
+Context switches: 4 (cost 2, overhead 8 ticks)

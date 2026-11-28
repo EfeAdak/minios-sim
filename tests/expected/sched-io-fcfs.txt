@@ -6,3 +6,4 @@ P1             0        0           5           5
 P2             1        1           2           3
 CPU utilization: 80.00%
 Throughput: 40.00 processes/100 ticks
+Context switches: 2 (cost 0, overhead 0 ticks)

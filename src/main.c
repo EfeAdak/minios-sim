@@ -12,6 +12,7 @@ int main(int argc, char *argv[]) {
     const char *path = NULL;
     int quantum = 4;
     int quantum_set = 0;
+    int cs_cost = 0;
 
     if (argc < 3 || strcmp(argv[1], "sched") != 0) {
         goto usage;
@@ -57,6 +58,24 @@ int main(int argc, char *argv[]) {
             quantum = (int)value;
             quantum_set = 1;
 
+        } else if (strcmp(argv[i], "-c") == 0) {
+            if (++i >= argc)
+                goto usage;
+
+            char *end;
+            errno = 0;
+
+            long value = strtol(argv[i], &end, 10);
+
+            if (errno || end == argv[i] ||
+                *end != '\0' ||
+                value < 0 || value > INT_MAX) {
+                fprintf(stderr, "Invalid context-switch cost\n");
+                return 1;
+            }
+
+            cs_cost = (int)value;
+
         } else if (argv[i][0] == '-' || path != NULL) {
             goto usage;
 
@@ -82,7 +101,7 @@ int main(int argc, char *argv[]) {
     }
 
     int result = sched_run(
-        processes, count, policy, quantum
+        processes, count, policy, quantum, cs_cost
     );
 
     sched_free_processes(processes, count);
@@ -91,7 +110,7 @@ int main(int argc, char *argv[]) {
 
 usage:
     fprintf(stderr,
-        "Usage: %s sched [-a fcfs|sjf|srtf|priority|rr] [-q quantum] <input-file>\n",
+        "Usage: %s sched [-a fcfs|sjf|srtf|priority|rr] [-q quantum] [-c cs-cost] <input-file>\n",
         argv[0]);
 
     return 1;
