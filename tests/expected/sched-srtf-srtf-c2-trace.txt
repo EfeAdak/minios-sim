@@ -1,0 +1,32 @@
+Gantt (SRTF):
+ [0-2:P1] [2-4:CS] [4-6:CS] [6-7:P3] [7-9:CS] [9-12:P2] [12-14:CS] [14-19:P1]
+
+PID      Waiting Response  Turnaround  Completion
+P1            12        0          19          19
+P2             7        7          10          12
+P3             3        3           4           7
+Average waiting time: 7.33
+Average response time: 3.33
+Average turnaround time: 11.00
+CPU utilization: 57.89%
+Throughput: 15.79 processes/100 ticks
+Context switches: 4 (cost 2, overhead 8 ticks)
+
+Trace (SRTF):
+Tick  PID      From        To          Event
+   0  P1       NEW         READY       arrival
+   0  P1       READY       RUNNING     dispatch
+   2  P2       NEW         READY       arrival
+   2  P1       RUNNING     READY       preempt
+   2  P2       -           -           switch-start
+   3  P3       NEW         READY       arrival
+   4  P2       -           -           switch-cancel
+   4  P3       -           -           switch-start
+   6  P3       READY       RUNNING     dispatch
+   7  P3       RUNNING     TERMINATED  terminate
+   7  P2       -           -           switch-start
+   9  P2       READY       RUNNING     dispatch
+  12  P2       RUNNING     TERMINATED  terminate
+  12  P1       -           -           switch-start
+  14  P1       READY       RUNNING     dispatch
+  19  P1       RUNNING     TERMINATED  terminate

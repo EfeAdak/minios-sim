@@ -1,0 +1,23 @@
+Gantt (RR):
+ [0-4:P1] [4-6:P2] [6-9:P1]
+
+PID      Waiting Response  Turnaround  Completion
+P1             2        0           9           9
+P2             0        0           2           6
+Average waiting time: 1.00
+Average response time: 0.00
+Average turnaround time: 5.50
+CPU utilization: 100.00%
+Throughput: 22.22 processes/100 ticks
+Context switches: 2 (cost 0, overhead 0 ticks)
+
+Trace (RR):
+Tick  PID      From        To          Event
+   0  P1       NEW         READY       arrival
+   0  P1       READY       RUNNING     dispatch
+   4  P2       NEW         READY       arrival
+   4  P1       RUNNING     READY       quantum-expired
+   4  P2       READY       RUNNING     dispatch
+   6  P2       RUNNING     TERMINATED  terminate
+   6  P1       READY       RUNNING     dispatch
+   9  P1       RUNNING     TERMINATED  terminate

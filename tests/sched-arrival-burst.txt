@@ -1,0 +1,6 @@
+# pid arrival priority bursts
+# Same-tick events: P1 arrives at 2 when P2 finishes its first CPU burst,
+# and P3 arrives at 4 when P1 terminates. PIDs are deliberately out of order.
+P2 0 1 2 1 1
+P1 2 1 2
+P3 4 1 1

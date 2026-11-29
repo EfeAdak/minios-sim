@@ -23,11 +23,12 @@ MiniOS-Sim is a command-line operating systems simulator developed in C11 for th
 
 ```bash
 make
-./minios sched [-a fcfs|sjf|srtf|priority|rr] [-q quantum] [-c cs-cost] <input-file>
+./minios sched [-a fcfs|sjf|srtf|priority|rr] [-q quantum] [-c cs-cost] [--trace] <input-file>
 ```
 
 The scheduling policy defaults to `fcfs`. The `-q` option (default `4`) is only accepted with `-a rr`.
 The `-c` option sets the context-switch cost in ticks (default `0`, any non-negative integer, all policies).
+The `--trace` flag appends a process state-transition trace to the normal output.
 Running `./minios` without arguments prints the usage line and exits with status 1.
 
 Examples:
@@ -36,6 +37,7 @@ Examples:
 ./minios sched -a fcfs tests/sched-io.txt
 ./minios sched -a fcfs -c 1 tests/sched-io.txt
 ./minios sched -a rr -q 2 -c 1 tests/sched-rr.txt
+./minios sched -a srtf -c 2 --trace tests/sched-srtf.txt
 ```
 
 ## Context Switching
@@ -82,6 +84,57 @@ All averages and rates are printed with two decimal places.
 They follow every policy and context-switch cost, because they are derived from the per-process values shown above.
 In code, `sched_run()` can return all of these values in a `SchedMetrics` structure (`src/sched/sched.h`)
 so that other features can reuse them without parsing the text output.
+
+## Transition Trace
+
+`--trace` works with every policy and context-switch cost. The trace is printed after the normal output,
+so the normal output stays byte-for-byte identical whether or not the flag is given.
+
+```text
+Trace (FCFS):
+Tick  PID      From        To          Event
+   0  P1       NEW         READY       arrival
+   0  P1       READY       RUNNING     dispatch
+   1  P2       NEW         READY       arrival
+   2  P1       RUNNING     WAITING     io-start
+   2  P2       READY       RUNNING     dispatch
+   3  P2       RUNNING     TERMINATED  terminate
+   4  P1       WAITING     READY       io-done
+   4  P1       READY       RUNNING     dispatch
+   5  P1       RUNNING     TERMINATED  terminate
+```
+
+| Event             | Transition             | Meaning                                                      |
+|-------------------|------------------------|--------------------------------------------------------------|
+| `arrival`         | NEW → READY            | Process arrives                                              |
+| `io-done`         | WAITING → READY        | I/O burst finished                                           |
+| `preempt`         | RUNNING → READY        | SRTF/Priority preemption                                     |
+| `quantum-expired` | RUNNING → READY        | RR quantum used up                                           |
+| `dispatch`        | READY → RUNNING        | Process starts executing                                     |
+| `io-start`        | RUNNING → WAITING      | CPU burst finished, next burst is I/O                        |
+| `terminate`       | RUNNING → TERMINATED   | Last CPU burst finished                                      |
+| `switch-start`    | `-` (no state change)  | Context switch to this process begins (only when cost > 0)   |
+| `switch-cancel`   | `-` (no state change)  | Switched-in process is preempted before it runs              |
+
+The course guide does not define a trace format, so these design decisions apply:
+
+- **Tick** is the tick boundary at which the transition happens. A burst whose last tick is `t-1`
+  completes at tick `t`, the same value as the Gantt segment end and the `Completion` column.
+- **Same-tick order** follows the course rule: *"On each tick, first move arrivals and completed I/O
+  to READY in PID order. Next handle burst completion, quantum expiry or preemption. A process that is
+  preempted or exhausts its quantum joins the tail of READY. Then dispatch if the CPU is free."*
+  1. Arrivals and I/O completions (`arrival`/`io-done`) in PID order.
+  2. CPU burst completion (`io-start`/`terminate`), then SRTF/Priority preemption (`preempt` or
+     `switch-cancel`, after priority aging), then RR quantum expiry (`quantum-expired`).
+     A preempted or expired process joins the tail of READY, behind processes that arrived at the same tick.
+  3. Dispatch: `switch-start` when a paid switch is needed, then `dispatch` immediately if no switch
+     is pending, otherwise `cost` ticks later.
+- **Context switches**: the incoming process stays `READY` during the switch. Its `dispatch`
+  (READY → RUNNING) is recorded when the switch ends. Arrivals and I/O completions during a switch
+  appear at their real ticks. With cost `0`, switches are counted but produce no trace line.
+- An RR process whose quantum expires with no other ready process shows `quantum-expired` followed by
+  `dispatch` at the same tick.
+- Priority aging changes are not traced, because they are not state transitions.
 
 To remove compiled files:
 
@@ -155,6 +208,14 @@ bash tests/run-sched-tests.sh
 | `sched-priority-priority-c1.txt` | `./minios sched -a priority -c 1 tests/sched-priority.txt` | Priority preemption with switch cost |
 | `sched-srtf-srtf-c2.txt`  | `./minios sched -a srtf -c 2 tests/sched-srtf.txt` | Arrival during a switch, preemption after the switch |
 | `sched-rr-rr-q2-c1.txt`   | `./minios sched -a rr -q 2 -c 1 tests/sched-rr.txt` | Quantum excludes switch ticks                       |
+| `sched-io-fcfs-trace.txt` | `./minios sched -a fcfs --trace tests/sched-io.txt` | FCFS trace with I/O                                 |
+| `sched-srtf-srtf-trace.txt` | `./minios sched -a srtf --trace tests/sched-srtf.txt` | SRTF preemptions                                |
+| `sched-aging-priority-trace.txt` | `./minios sched -a priority --trace tests/sched-aging.txt` | Priority preemption caused by aging    |
+| `sched-rr-boundary-rr-trace.txt` | `./minios sched -a rr --trace tests/sched-rr-boundary.txt` | Arrival and quantum expiry at the same tick |
+| `sched-tie-fcfs-trace.txt` | `./minios sched -a fcfs --trace tests/sched-tie.txt` | Arrival and I/O completion at the same tick (PID order) |
+| `sched-srtf-srtf-c2-trace.txt` | `./minios sched -a srtf -c 2 --trace tests/sched-srtf.txt` | Arrival during a switch, `switch-cancel` |
+| `sched-io-fcfs-c3-trace.txt` | `./minios sched -a fcfs -c 3 --trace tests/sched-io.txt` | I/O completes in the middle of a switch  |
+| `sched-arrival-burst-fcfs-trace.txt` | `./minios sched -a fcfs --trace tests/sched-arrival-burst.txt` | Arrival and CPU burst completion at the same tick |
 
 The script prints `PASS`/`FAIL` for each case plus a unified diff for any failure, and exits with status 0 only when all cases pass.
 

@@ -1,0 +1,26 @@
+Gantt (FCFS):
+ [0-2:P1] [2-5:CS] [5-6:P2] [6-9:CS] [9-10:P1]
+
+PID      Waiting Response  Turnaround  Completion
+P1             5        0          10          10
+P2             4        4           5           6
+Average waiting time: 4.50
+Average response time: 2.00
+Average turnaround time: 7.50
+CPU utilization: 40.00%
+Throughput: 20.00 processes/100 ticks
+Context switches: 2 (cost 3, overhead 6 ticks)
+
+Trace (FCFS):
+Tick  PID      From        To          Event
+   0  P1       NEW         READY       arrival
+   0  P1       READY       RUNNING     dispatch
+   1  P2       NEW         READY       arrival
+   2  P1       RUNNING     WAITING     io-start
+   2  P2       -           -           switch-start
+   4  P1       WAITING     READY       io-done
+   5  P2       READY       RUNNING     dispatch
+   6  P2       RUNNING     TERMINATED  terminate
+   6  P1       -           -           switch-start
+   9  P1       READY       RUNNING     dispatch
+  10  P1       RUNNING     TERMINATED  terminate

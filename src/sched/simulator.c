@@ -1,5 +1,6 @@
 
 #include "sched.h"
+#include "trace.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -28,7 +29,8 @@ static void admit_ready(
     Process *processes,
     size_t count,
     int time,
-    unsigned long *sequence
+    unsigned long *sequence,
+    TraceLog *log
 ) {
     while (1) {
         int selected = -1;
@@ -60,6 +62,10 @@ static void admit_ready(
             ++p->burst_index;
             p->remaining = p->bursts[p->burst_index];
         }
+
+        trace_add(log, time, p->pid, p->state, STATE_READY,
+                  p->state == STATE_NEW ? TRACE_ARRIVAL
+                                        : TRACE_IO_DONE);
 
         enter_ready(p, time, sequence);
     }
@@ -104,11 +110,18 @@ int sched_run(
     SchedulingPolicy policy,
     int quantum,
     int cs_cost,
+    int trace,
     SchedMetrics *metrics
 ) {
     if (processes == NULL || count == 0 ||
         quantum <= 0 || cs_cost < 0)
         return -1;
+
+    // Trace events are buffered and printed after the
+    // normal output; log stays NULL when tracing is off.
+    TraceLog trace_log;
+    trace_init(&trace_log);
+    TraceLog *log = trace ? &trace_log : NULL;
 
     int time = 0;
     int running = -1;
@@ -127,13 +140,44 @@ int sched_run(
     size_t completed = 0;
     unsigned long ready_sequence = 0;
 
+    // Set when the running process used its last tick of
+    // a CPU burst; the burst completion itself is handled
+    // at the next tick boundary, after arrivals.
+    int burst_done = 0;
+
     printf("Gantt (%s):\n", policy_name(policy));
 
     while (completed < count) {
 
-        // 1. Arrivals and completed I/O
+        // 1. Arrivals and completed I/O (PID order)
         admit_ready(processes, count, time,
-                    &ready_sequence);
+                    &ready_sequence, log);
+
+        // 1b. CPU burst completion
+        if (burst_done) {
+            Process *p = &processes[running];
+
+            ++p->burst_index;
+
+            if (p->burst_index == p->burst_count) {
+                trace_add(log, time, p->pid, STATE_RUNNING,
+                          STATE_TERMINATED, TRACE_TERMINATE);
+                p->state = STATE_TERMINATED;
+                p->completion = time;
+                ++completed;
+            } else {
+                trace_add(log, time, p->pid, STATE_RUNNING,
+                          STATE_WAITING, TRACE_IO_START);
+                p->state = STATE_WAITING;
+                p->remaining = p->bursts[p->burst_index];
+            }
+
+            running = -1;
+            burst_done = 0;
+
+            if (completed == count)
+                break;
+        }
 
         // 2. Priority aging
         if (policy == POLICY_PRIORITY) {
@@ -169,9 +213,16 @@ int sched_run(
                 // A process that has only been switched in
                 // (never executed) is still READY and keeps
                 // its original place in the ready queue.
-                if (processes[running].state == STATE_RUNNING)
-                    enter_ready(&processes[running],
-                                time, &ready_sequence);
+                Process *p = &processes[running];
+
+                if (p->state == STATE_RUNNING) {
+                    trace_add(log, time, p->pid, STATE_RUNNING,
+                              STATE_READY, TRACE_PREEMPT);
+                    enter_ready(p, time, &ready_sequence);
+                } else {
+                    trace_add(log, time, p->pid, STATE_READY,
+                              STATE_READY, TRACE_SWITCH_CANCEL);
+                }
 
                 running = -1;
             }
@@ -181,6 +232,9 @@ int sched_run(
         if (policy == POLICY_RR &&
             running != -1 &&
             quantum_used >= quantum) {
+
+            trace_add(log, time, processes[running].pid,
+                      STATE_RUNNING, STATE_READY, TRACE_QUANTUM);
 
             enter_ready(&processes[running],
                         time, &ready_sequence);
@@ -204,6 +258,12 @@ int sched_run(
                     ++cs_count;
                     cs_left = cs_cost;
                     cs_started = 1;
+
+                    if (cs_left > 0)
+                        trace_add(log, time,
+                                  processes[running].pid,
+                                  STATE_READY, STATE_READY,
+                                  TRACE_SWITCH_START);
                 }
 
                 last_run = running;
@@ -223,6 +283,9 @@ int sched_run(
 
             if (p->first_dispatch == -1)
                 p->first_dispatch = time;
+
+            trace_add(log, time, p->pid, STATE_READY,
+                      STATE_RUNNING, TRACE_DISPATCH);
 
             p->state = STATE_RUNNING;
         }
@@ -261,21 +324,10 @@ int sched_run(
             ++quantum_used;
             --p->remaining;
 
-            if (p->remaining == 0) {
-                ++p->burst_index;
-
-                if (p->burst_index == p->burst_count) {
-                    p->state = STATE_TERMINATED;
-                    p->completion = time + 1;
-                    ++completed;
-                } else {
-                    p->state = STATE_WAITING;
-                    p->remaining =
-                        p->bursts[p->burst_index];
-                }
-
-                running = -1;
-            }
+            // Completion is processed at the next tick
+            // boundary (step 1b), after arrivals.
+            if (p->remaining == 0)
+                burst_done = 1;
         }
 
         ++time;
@@ -314,6 +366,9 @@ int sched_run(
 
     printf("Context switches: %d (cost %d, overhead %lld ticks)\n",
            m.context_switches, cs_cost, m.cs_overhead);
+
+    trace_print(log, policy_name(policy));
+    trace_free(&trace_log);
 
     if (metrics != NULL)
         *metrics = m;

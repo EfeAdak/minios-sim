@@ -13,6 +13,7 @@ int main(int argc, char *argv[]) {
     int quantum = 4;
     int quantum_set = 0;
     int cs_cost = 0;
+    int trace = 0;
 
     if (argc < 3 || strcmp(argv[1], "sched") != 0) {
         goto usage;
@@ -76,6 +77,9 @@ int main(int argc, char *argv[]) {
 
             cs_cost = (int)value;
 
+        } else if (strcmp(argv[i], "--trace") == 0) {
+            trace = 1;
+
         } else if (argv[i][0] == '-' || path != NULL) {
             goto usage;
 
@@ -101,7 +105,7 @@ int main(int argc, char *argv[]) {
     }
 
     int result = sched_run(
-        processes, count, policy, quantum, cs_cost, NULL
+        processes, count, policy, quantum, cs_cost, trace, NULL
     );
 
     sched_free_processes(processes, count);
@@ -110,7 +114,7 @@ int main(int argc, char *argv[]) {
 
 usage:
     fprintf(stderr,
-        "Usage: %s sched [-a fcfs|sjf|srtf|priority|rr] [-q quantum] [-c cs-cost] <input-file>\n",
+        "Usage: %s sched [-a fcfs|sjf|srtf|priority|rr] [-q quantum] [-c cs-cost] [--trace] <input-file>\n",
         argv[0]);
 
     return 1;

@@ -81,6 +81,7 @@ void sched_compute_metrics(
     SchedMetrics *metrics
 );
 
+// `trace` non-zero appends a state-transition trace to the output.
 // `metrics` may be NULL; when given, it receives the run's results.
 int sched_run(
     Process *processes,
@@ -88,6 +89,7 @@ int sched_run(
     SchedulingPolicy policy,
     int quantum,
     int cs_cost,
+    int trace,
     SchedMetrics *metrics
 );
 
