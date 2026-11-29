@@ -24,6 +24,26 @@ cases=(
     "sched-srtf-srtf-c2-trace.txt|sched -a srtf -c 2 --trace tests/sched-srtf.txt"
     "sched-io-fcfs-c3-trace.txt|sched -a fcfs -c 3 --trace tests/sched-io.txt"
     "sched-arrival-burst-fcfs-trace.txt|sched -a fcfs --trace tests/sched-arrival-burst.txt"
+    # CSV output (rows sorted by PID)
+    "sched-io-fcfs.csv|sched -a fcfs --csv tests/sched-io.txt"
+    "sched-arrival-burst-fcfs.csv|sched -a fcfs --csv tests/sched-arrival-burst.txt"
+    "sched-tie-fcfs.csv|sched -a fcfs --csv tests/sched-tie.txt"
+    "sched-sjf-sjf-c1.csv|sched -a sjf -c 1 --csv tests/sched-sjf.txt"
+    "sched-srtf-srtf.csv|sched -a srtf --csv tests/sched-srtf.txt"
+    "sched-srtf-srtf-c2.csv|sched -a srtf -c 2 --csv tests/sched-srtf.txt"
+    "sched-aging-priority.csv|sched -a priority --csv tests/sched-aging.txt"
+    "sched-priority-priority-c1.csv|sched -a priority -c 1 --csv tests/sched-priority.txt"
+    "sched-rr-rr-q2-c1.csv|sched -a rr -q 2 -c 1 --csv tests/sched-rr.txt"
+)
+
+# Invalid invocations: must exit 1, print to stderr, leave stdout empty.
+errors=(
+    "sched --csv --trace tests/sched-io.txt"
+    "sched -a fcfs -c -1 --csv tests/sched-io.txt"
+    "sched -a bogus --csv tests/sched-io.txt"
+    "sched -a fcfs -q 2 --csv tests/sched-io.txt"
+    "sched -a fcfs --csv tests/does-not-exist.txt"
+    "sched -a fcfs --csv"
 )
 
 pass=0
@@ -33,7 +53,8 @@ for entry in "${cases[@]}"; do
     expected="tests/expected/${entry%%|*}"
     read -r -a args <<< "${entry#*|}"
 
-    if ./minios "${args[@]}" | diff -u "$expected" -; then
+    if ./minios "${args[@]}" | diff -u "$expected" - &&
+       [ "${PIPESTATUS[0]}" -eq 0 ]; then
         echo "PASS  ${args[*]}"
         pass=$((pass + 1))
     else
@@ -41,6 +62,24 @@ for entry in "${cases[@]}"; do
         fail=$((fail + 1))
     fi
 done
+
+for entry in "${errors[@]}"; do
+    read -r -a args <<< "$entry"
+
+    out=$(./minios "${args[@]}" 2>/tmp/minios-test-stderr.$$)
+    status=$?
+
+    if [ "$status" -eq 1 ] && [ -z "$out" ] &&
+       [ -s /tmp/minios-test-stderr.$$ ]; then
+        echo "PASS  (error) ${args[*]}"
+        pass=$((pass + 1))
+    else
+        echo "FAIL  (error) ${args[*]}: exit=$status stdout=[$out]"
+        fail=$((fail + 1))
+    fi
+done
+
+rm -f /tmp/minios-test-stderr.$$
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

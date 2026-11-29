@@ -23,12 +23,13 @@ MiniOS-Sim is a command-line operating systems simulator developed in C11 for th
 
 ```bash
 make
-./minios sched [-a fcfs|sjf|srtf|priority|rr] [-q quantum] [-c cs-cost] [--trace] <input-file>
+./minios sched [-a fcfs|sjf|srtf|priority|rr] [-q quantum] [-c cs-cost] [--trace | --csv] <input-file>
 ```
 
 The scheduling policy defaults to `fcfs`. The `-q` option (default `4`) is only accepted with `-a rr`.
 The `-c` option sets the context-switch cost in ticks (default `0`, any non-negative integer, all policies).
 The `--trace` flag appends a process state-transition trace to the normal output.
+The `--csv` flag replaces the normal output with a per-process CSV table. It cannot be combined with `--trace`.
 Running `./minios` without arguments prints the usage line and exits with status 1.
 
 Examples:
@@ -38,6 +39,7 @@ Examples:
 ./minios sched -a fcfs -c 1 tests/sched-io.txt
 ./minios sched -a rr -q 2 -c 1 tests/sched-rr.txt
 ./minios sched -a srtf -c 2 --trace tests/sched-srtf.txt
+./minios sched -a fcfs --csv tests/sched-io.txt > results.csv
 ```
 
 ## Context Switching
@@ -136,6 +138,27 @@ The course guide does not define a trace format, so these design decisions apply
   `dispatch` at the same tick.
 - Priority aging changes are not traced, because they are not state transitions.
 
+## CSV Output
+
+`--csv` works with every policy and context-switch cost. In CSV mode, stdout contains only the header
+and one row per process:
+
+```text
+$ ./minios sched -a fcfs --csv tests/sched-io.txt
+pid,arrival,completion,turnaround,waiting,response
+P1,0,5,5,0,0
+P2,1,3,2,1,1
+```
+
+- The columns have the same values as the text table: `turnaround = completion - arrival`.
+  `waiting` includes context-switch time, and `response` is measured to the first executed tick.
+- Rows are sorted by PID using plain string comparison (`strcmp`), not input order.
+  This is the same PID order used for same-tick admissions, so `P10` sorts before `P2`.
+- No Gantt chart, metrics, trace or other text is written to stdout. Fields are plain integers and
+  PIDs (PIDs cannot contain spaces), so no quoting is needed.
+- `--csv` with `--trace` is rejected because the trace would mix into the CSV.
+  The error goes to stderr with exit status 1, like every other invalid argument, and stdout stays empty.
+
 To remove compiled files:
 
 ```bash
@@ -216,8 +239,21 @@ bash tests/run-sched-tests.sh
 | `sched-srtf-srtf-c2-trace.txt` | `./minios sched -a srtf -c 2 --trace tests/sched-srtf.txt` | Arrival during a switch, `switch-cancel` |
 | `sched-io-fcfs-c3-trace.txt` | `./minios sched -a fcfs -c 3 --trace tests/sched-io.txt` | I/O completes in the middle of a switch  |
 | `sched-arrival-burst-fcfs-trace.txt` | `./minios sched -a fcfs --trace tests/sched-arrival-burst.txt` | Arrival and CPU burst completion at the same tick |
+| `sched-io-fcfs.csv`       | `./minios sched -a fcfs --csv tests/sched-io.txt` | Course CSV example                                     |
+| `sched-arrival-burst-fcfs.csv` | `./minios sched -a fcfs --csv tests/sched-arrival-burst.txt` | PID sorting (input order P2, P1, P3)  |
+| `sched-tie-fcfs.csv`      | `./minios sched -a fcfs --csv tests/sched-tie.txt` | PID sorting (input order P2, P1)                      |
+| `sched-sjf-sjf-c1.csv`    | `./minios sched -a sjf -c 1 --csv tests/sched-sjf.txt` | SJF with switch cost                              |
+| `sched-srtf-srtf.csv`     | `./minios sched -a srtf --csv tests/sched-srtf.txt` | SRTF, cost 0                                         |
+| `sched-srtf-srtf-c2.csv`  | `./minios sched -a srtf -c 2 --csv tests/sched-srtf.txt` | SRTF with switch cost                           |
+| `sched-aging-priority.csv` | `./minios sched -a priority --csv tests/sched-aging.txt` | Priority with aging, cost 0                    |
+| `sched-priority-priority-c1.csv` | `./minios sched -a priority -c 1 --csv tests/sched-priority.txt` | Priority with switch cost      |
+| `sched-rr-rr-q2-c1.csv`   | `./minios sched -a rr -q 2 -c 1 --csv tests/sched-rr.txt` | RR with switch cost                            |
 
-The script prints `PASS`/`FAIL` for each case plus a unified diff for any failure, and exits with status 0 only when all cases pass.
+The script also runs invalid invocations, for example `--csv --trace`, a negative cost, an unknown policy,
+`-q` without RR, a missing file or no input file. Each must exit with status 1, write to stderr and leave stdout empty.
+
+The script prints `PASS`/`FAIL` for each case plus a unified diff for any failure.
+Expected-output cases must also exit with status 0. The script exits with status 0 only when all cases pass.
 
 ## Project Status
 

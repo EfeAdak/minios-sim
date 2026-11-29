@@ -81,7 +81,13 @@ void sched_compute_metrics(
     SchedMetrics *metrics
 );
 
-// `trace` non-zero appends a state-transition trace to the output.
+typedef enum {
+    SCHED_OUTPUT_TEXT,   // Gantt chart, table and metrics
+    SCHED_OUTPUT_CSV     // per-process CSV only
+} SchedOutput;
+
+// `trace` non-zero appends a state-transition trace to the text output
+// (ignored in CSV mode).
 // `metrics` may be NULL; when given, it receives the run's results.
 int sched_run(
     Process *processes,
@@ -90,8 +96,13 @@ int sched_run(
     int quantum,
     int cs_cost,
     int trace,
+    SchedOutput output,
     SchedMetrics *metrics
 );
+
+// Prints "pid,arrival,completion,turnaround,waiting,response" and one
+// row per process, sorted by PID (strcmp order). Returns 0 or -1.
+int sched_print_csv(const Process *processes, size_t count);
 
 int sched_select_fcfs(const Process *processes, size_t count);
 

@@ -2,7 +2,7 @@
 CC = gcc
 CFLAGS = -std=c11 -Wall -Wextra -pthread
 TARGET = minios
-SRC = src/main.c src/sched/parser.c src/sched/simulator.c src/sched/policies.c src/sched/trace.c
+SRC = src/main.c src/sched/parser.c src/sched/simulator.c src/sched/policies.c src/sched/trace.c src/sched/csv.c
 
 all: $(TARGET)
 

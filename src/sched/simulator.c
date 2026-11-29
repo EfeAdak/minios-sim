@@ -111,17 +111,21 @@ int sched_run(
     int quantum,
     int cs_cost,
     int trace,
+    SchedOutput output,
     SchedMetrics *metrics
 ) {
     if (processes == NULL || count == 0 ||
         quantum <= 0 || cs_cost < 0)
         return -1;
 
+    // CSV mode prints nothing but the CSV table.
+    int text = output == SCHED_OUTPUT_TEXT;
+
     // Trace events are buffered and printed after the
     // normal output; log stays NULL when tracing is off.
     TraceLog trace_log;
     trace_init(&trace_log);
-    TraceLog *log = trace ? &trace_log : NULL;
+    TraceLog *log = (trace && text) ? &trace_log : NULL;
 
     int time = 0;
     int running = -1;
@@ -145,7 +149,8 @@ int sched_run(
     // at the next tick boundary, after arrivals.
     int burst_done = 0;
 
-    printf("Gantt (%s):\n", policy_name(policy));
+    if (text)
+        printf("Gantt (%s):\n", policy_name(policy));
 
     while (completed < count) {
 
@@ -296,7 +301,7 @@ int sched_run(
 
         if (shown != previous_running ||
             (cs_started && cs_left > 0)) {
-            if (previous_running != -2) {
+            if (text && previous_running != -2) {
                 print_segment(processes,
                               previous_running,
                               segment_start, time);
@@ -333,6 +338,18 @@ int sched_run(
         ++time;
     }
 
+    SchedMetrics m;
+    sched_compute_metrics(processes, count, time, busy_ticks,
+                          cs_count, cs_cost, &m);
+
+    if (metrics != NULL)
+        *metrics = m;
+
+    if (!text) {
+        trace_free(&trace_log);
+        return sched_print_csv(processes, count);
+    }
+
     print_segment(processes, previous_running,
                   segment_start, time);
 
@@ -351,10 +368,6 @@ int sched_run(
                p->completion);
     }
 
-    SchedMetrics m;
-    sched_compute_metrics(processes, count, time, busy_ticks,
-                          cs_count, cs_cost, &m);
-
     printf("Average waiting time: %.2f\n", m.avg_waiting);
     printf("Average response time: %.2f\n", m.avg_response);
     printf("Average turnaround time: %.2f\n", m.avg_turnaround);
@@ -369,9 +382,6 @@ int sched_run(
 
     trace_print(log, policy_name(policy));
     trace_free(&trace_log);
-
-    if (metrics != NULL)
-        *metrics = m;
 
     return 0;
 }
