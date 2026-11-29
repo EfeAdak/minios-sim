@@ -1,0 +1,3 @@
+# P1 is defined twice
+P1 0 1 3
+P1 2 1 2

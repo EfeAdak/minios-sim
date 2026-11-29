@@ -214,6 +214,35 @@ For example, `P1 0 3 2 2 1` arrives at time 0 with priority 3 and runs CPU 2, I/
 
 ## Testing
 
+### Running the tests
+
+```bash
+make test    # build ./minios and the parser test, then run every test
+make asan    # same tests with AddressSanitizer + UndefinedBehaviorSanitizer
+```
+
+- Both targets build what they need, so they also work right after `make clean` or a fresh clone.
+- Every test prints `PASS` or `FAIL`, and the run ends with `Total: N, passed: P, failed: F`.
+  If any test fails, the command exits with a non-zero status.
+- `make test` runs 74 tests:
+  - 30 hand-verified expected outputs
+  - 43 invalid inputs and invocations
+  - the parser test (`tests/test_parser.c`, expected output `tests/expected/parser-sched-io.txt`)
+- `make asan` builds separate binaries under `build/` (`build/minios-asan`, `build/test_parser-asan`).
+  The normal `./minios` is neither replaced nor rebuilt.
+  Any sanitizer report (memory error, leak or undefined behavior) makes the affected test fail.
+- Temporary files go into a private `mktemp -d` directory that is removed when the run ends.
+- `make clean` removes `./minios` and `build/`.
+
+The script can also be run directly after `make`:
+
+```bash
+bash tests/run-sched-tests.sh
+```
+
+When run this way it skips the parser test. `MINIOS=<binary>` selects another simulator binary,
+and `TEST_PARSER=<binary>` enables the parser test.
+
 ### FCFS test (`tests/sched-io.txt`)
 
 The fixture `tests/sched-io.txt` contains two processes, one of which performs I/O.
@@ -246,13 +275,7 @@ Any difference is shown as a unified diff (`-` expected, `+` actual).
 
 ### All expected-output tests
 
-Every file in `tests/expected/` was computed by hand. To run all of them:
-
-```bash
-make clean
-make
-bash tests/run-sched-tests.sh
-```
+Every file in `tests/expected/` was computed by hand. `make test` runs all of them:
 
 | Expected file             | Command                                          | What it checks                                         |
 |---------------------------|--------------------------------------------------|--------------------------------------------------------|
@@ -287,11 +310,39 @@ bash tests/run-sched-tests.sh
 | `sched-srtf-compare.txt`  | `./minios sched --compare tests/sched-srtf.txt`   | Comparison, default quantum 4, cost 0                 |
 | `sched-srtf-compare-q2-c1.txt` | `./minios sched --compare -q 2 -c 1 tests/sched-srtf.txt` | Comparison with RR quantum 2 and cost 1 |
 
-The script also runs invalid invocations, for example `--csv --trace`, a negative cost, an unknown policy,
-`-q` without RR, a missing file, no input file, or `--compare` with `-a`, `--trace`, `--csv` or invalid `-q`/`-c`. Each must exit with status 1, write to stderr and leave stdout empty.
+Expected-output cases must exit with status 0 and write nothing to stderr.
+On failure, the script prints a unified diff (`-` expected, `+` actual).
 
-The script prints `PASS`/`FAIL` for each case plus a unified diff for any failure.
-Expected-output cases must also exit with status 0. The script exits with status 0 only when all cases pass.
+### Error-handling tests
+
+Each invalid case must:
+- exit with status 1
+- leave stdout empty
+- print a specific message on stderr (for example `Invalid process at line 3`)
+
+The covered cases are:
+- **CLI:** unknown policy and unknown option. `-q` that is `0`, negative, non-numeric or above `INT_MAX`.
+  `-q` without RR. `-c` that is negative, non-numeric or fractional. A missing value after
+  `-a`/`-q`/`-c`. A missing subcommand or input file. Two input files. `--csv` together with `--trace`.
+  `--compare` together with `-a`, `--trace` or `--csv`.
+- **Missing or unreadable input:** a file that does not exist (in normal, `--csv` and `--compare`
+  mode), and a directory given as the input file.
+- **Invalid input files** in `tests/invalid/`:
+
+| Fixture                | Problem                                               |
+|------------------------|-------------------------------------------------------|
+| `duplicate-pid.txt`    | The same PID appears twice                            |
+| `negative-arrival.txt` | Arrival time below 0                                  |
+| `even-bursts.txt`      | Burst list ends with an I/O burst (even count)        |
+| `no-bursts.txt`        | No bursts                                             |
+| `missing-priority.txt` | Only PID and arrival                                  |
+| `zero-burst.txt`       | Burst of length 0                                     |
+| `negative-burst.txt`   | Negative burst                                        |
+| `non-numeric.txt`      | Non-numeric arrival                                   |
+| `trailing-garbage.txt` | Number with trailing characters (`3ms`)               |
+| `int-overflow.txt`     | Value outside the `int` range                         |
+| `pid-too-long.txt`     | PID longer than 31 characters                         |
+| `empty.txt`            | Only comments, no processes                           |
 
 ## Project Status
 

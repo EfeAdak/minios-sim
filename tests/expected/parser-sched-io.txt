@@ -1,0 +1,2 @@
+P1 arrival=0 priority=3 bursts=3
+P2 arrival=1 priority=1 bursts=1

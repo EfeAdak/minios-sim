@@ -1,8 +1,26 @@
 #!/usr/bin/env bash
-# Runs the scheduler against every hand-verified expected output.
-# Usage (from the project root, after `make`): bash tests/run-sched-tests.sh
+# Runs every deterministic test: hand-verified expected outputs, invalid
+# inputs / CLI errors and (when built) the parser test.
+#
+# Usually started by `make test` or `make asan`. Direct use, from any
+# directory after `make`:  bash tests/run-sched-tests.sh
+#
+# Environment:
+#   MINIOS       simulator binary to test        (default: ./minios)
+#   TEST_PARSER  parser test binary; skipped when unset
 
 cd "$(dirname "$0")/.." || exit 1
+
+MINIOS=${MINIOS:-./minios}
+
+if [ ! -x "$MINIOS" ]; then
+    echo "error: $MINIOS not found; run 'make' or 'make test'" >&2
+    exit 1
+fi
+
+tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/minios-tests.XXXXXX") || exit 1
+trap 'rm -rf "$tmpdir"' EXIT
+trap 'exit 130' INT TERM
 
 # expected file | minios arguments
 cases=(
@@ -41,56 +59,118 @@ cases=(
     "sched-srtf-compare-q2-c1.txt|sched --compare -q 2 -c 1 tests/sched-srtf.txt"
 )
 
-# Invalid invocations: must exit 1, print to stderr, leave stdout empty.
+# Invalid invocations: must exit 1, leave stdout empty and print a stderr
+# message containing the given text.
+# expected stderr text | minios arguments
 errors=(
-    "sched --csv --trace tests/sched-io.txt"
-    "sched -a fcfs -c -1 --csv tests/sched-io.txt"
-    "sched -a bogus --csv tests/sched-io.txt"
-    "sched -a fcfs -q 2 --csv tests/sched-io.txt"
-    "sched -a fcfs --csv tests/does-not-exist.txt"
-    "sched -a fcfs --csv"
-    "sched --compare -a fcfs tests/sched-io.txt"
-    "sched --compare --trace tests/sched-io.txt"
-    "sched --compare --csv tests/sched-io.txt"
-    "sched --compare -q 0 tests/sched-io.txt"
-    "sched --compare -c -1 tests/sched-io.txt"
-    "sched --compare tests/does-not-exist.txt"
+    # CLI options
+    "--trace cannot be combined with --csv|sched --csv --trace tests/sched-io.txt"
+    "Invalid context-switch cost|sched -a fcfs -c -1 --csv tests/sched-io.txt"
+    "Invalid context-switch cost|sched -a fcfs -c abc tests/sched-io.txt"
+    "Invalid context-switch cost|sched -a fcfs -c 1.5 tests/sched-io.txt"
+    "Unknown scheduling policy|sched -a bogus --csv tests/sched-io.txt"
+    "Quantum requires RR policy|sched -a fcfs -q 2 --csv tests/sched-io.txt"
+    "Quantum requires RR policy|sched -q 2 tests/sched-io.txt"
+    "Invalid quantum|sched -a rr -q 0 tests/sched-io.txt"
+    "Invalid quantum|sched -a rr -q -3 tests/sched-io.txt"
+    "Invalid quantum|sched -a rr -q x tests/sched-io.txt"
+    "Invalid quantum|sched -a rr -q 99999999999 tests/sched-io.txt"
+    "Usage:|"
+    "Usage:|sched"
+    "Usage:|run tests/sched-io.txt"
+    "Usage:|sched -a fcfs --csv"
+    "Usage:|sched tests/sched-io.txt -a"
+    "Usage:|sched -a rr tests/sched-io.txt -q"
+    "Usage:|sched -a fcfs tests/sched-io.txt -c"
+    "Usage:|sched --bogus tests/sched-io.txt"
+    "Usage:|sched tests/sched-io.txt tests/sched-rr.txt"
+    "--compare cannot be combined with -a|sched --compare -a fcfs tests/sched-io.txt"
+    "--compare cannot be combined with --trace or --csv|sched --compare --trace tests/sched-io.txt"
+    "--compare cannot be combined with --trace or --csv|sched --compare --csv tests/sched-io.txt"
+    "Invalid quantum|sched --compare -q 0 tests/sched-io.txt"
+    "Invalid context-switch cost|sched --compare -c -1 tests/sched-io.txt"
+    # missing or unreadable input
+    "No such file or directory|sched -a fcfs tests/does-not-exist.txt"
+    "No such file or directory|sched -a fcfs --csv tests/does-not-exist.txt"
+    "No such file or directory|sched --compare tests/does-not-exist.txt"
+    "Could not read valid processes|sched -a fcfs tests/expected"
+    # invalid input files
+    "Invalid process at line 3|sched -a fcfs tests/invalid/duplicate-pid.txt"
+    "Invalid process at line 2|sched -a fcfs tests/invalid/negative-arrival.txt"
+    "Invalid process at line 2|sched -a fcfs tests/invalid/even-bursts.txt"
+    "Invalid process at line 1|sched -a fcfs tests/invalid/no-bursts.txt"
+    "Invalid process at line 1|sched -a fcfs tests/invalid/missing-priority.txt"
+    "Invalid process at line 2|sched -a fcfs tests/invalid/zero-burst.txt"
+    "Invalid process at line 1|sched -a fcfs tests/invalid/negative-burst.txt"
+    "Invalid process at line 2|sched -a fcfs tests/invalid/non-numeric.txt"
+    "Invalid process at line 1|sched -a fcfs tests/invalid/trailing-garbage.txt"
+    "Invalid process at line 1|sched -a fcfs tests/invalid/int-overflow.txt"
+    "Invalid process at line 1|sched -a fcfs tests/invalid/pid-too-long.txt"
+    "Could not read valid processes|sched -a fcfs tests/invalid/empty.txt"
+    "Invalid process at line 3|sched -a rr --csv tests/invalid/duplicate-pid.txt"
+    "Invalid process at line 2|sched --compare tests/invalid/even-bursts.txt"
 )
 
 pass=0
 fail=0
+err_file="$tmpdir/stderr"
+out_file="$tmpdir/stdout"
+
+# A sanitizer report on stderr fails the test even if the output matched.
+sanitizer_report() {
+    grep -qE 'ERROR: [A-Za-z]+Sanitizer|runtime error:|SUMMARY: [A-Za-z]+Sanitizer' "$err_file"
+}
 
 for entry in "${cases[@]}"; do
     expected="tests/expected/${entry%%|*}"
     read -r -a args <<< "${entry#*|}"
 
-    if ./minios "${args[@]}" | diff -u "$expected" - &&
-       [ "${PIPESTATUS[0]}" -eq 0 ]; then
+    "$MINIOS" "${args[@]}" > "$out_file" 2> "$err_file"
+    status=$?
+
+    if [ "$status" -eq 0 ] && [ ! -s "$err_file" ] &&
+       diff -u "$expected" "$out_file"; then
         echo "PASS  ${args[*]}"
         pass=$((pass + 1))
     else
-        echo "FAIL  ${args[*]}"
+        echo "FAIL  ${args[*]} (exit=$status)"
+        cat "$err_file"
         fail=$((fail + 1))
     fi
 done
 
 for entry in "${errors[@]}"; do
-    read -r -a args <<< "$entry"
+    message="${entry%%|*}"
+    read -r -a args <<< "${entry#*|}"
 
-    out=$(./minios "${args[@]}" 2>/tmp/minios-test-stderr.$$)
+    "$MINIOS" "${args[@]}" > "$out_file" 2> "$err_file"
     status=$?
 
-    if [ "$status" -eq 1 ] && [ -z "$out" ] &&
-       [ -s /tmp/minios-test-stderr.$$ ]; then
+    if [ "$status" -eq 1 ] && [ ! -s "$out_file" ] &&
+       grep -qF -- "$message" "$err_file" && ! sanitizer_report; then
         echo "PASS  (error) ${args[*]}"
         pass=$((pass + 1))
     else
-        echo "FAIL  (error) ${args[*]}: exit=$status stdout=[$out]"
+        echo "FAIL  (error) ${args[*]}: exit=$status, expected stderr [$message]"
+        cat "$out_file" "$err_file"
         fail=$((fail + 1))
     fi
 done
 
-rm -f /tmp/minios-test-stderr.$$
+if [ -n "$TEST_PARSER" ]; then
+    "$TEST_PARSER" > "$out_file" 2> "$err_file"
+    status=$?
 
-echo "$pass passed, $fail failed"
+    if [ "$status" -eq 0 ] && [ ! -s "$err_file" ] &&
+       diff -u tests/expected/parser-sched-io.txt "$out_file"; then
+        echo "PASS  (parser) $TEST_PARSER"
+        pass=$((pass + 1))
+    else
+        echo "FAIL  (parser) $TEST_PARSER (exit=$status)"
+        cat "$err_file"
+        fail=$((fail + 1))
+    fi
+fi
+
+echo "Total: $((pass + fail)), passed: $pass, failed: $fail"
 [ "$fail" -eq 0 ]
