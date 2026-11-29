@@ -43,7 +43,7 @@ void trace_init(TraceLog *log) {
 
 void trace_add(
     TraceLog *log,
-    int tick,
+    long long tick,
     const char *pid,
     ProcessState from,
     ProcessState to,
@@ -86,7 +86,7 @@ void trace_print(const TraceLog *log, const char *policy) {
         const TraceEvent *e = &log->events[i];
         int sw = is_switch_event(e->type);
 
-        printf("%4d  %-8s %-10s  %-10s  %s\n",
+        printf("%4lld  %-8s %-10s  %-10s  %s\n",
                e->tick, e->pid,
                sw ? "-" : state_name(e->from),
                sw ? "-" : state_name(e->to),

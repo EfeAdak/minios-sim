@@ -21,7 +21,18 @@ int sched_select_fcfs(const Process *processes, size_t count) {
     return selected;
 }
 
-// SJF and SRTF
+// SJF and SRTF: shortest (remaining) CPU burst; ties go to the
+// earlier entry into READY, then to the smaller PID.
+static int sjf_before(const Process *a, const Process *b) {
+    if (a->remaining != b->remaining)
+        return a->remaining < b->remaining;
+
+    if (a->ready_entered_at != b->ready_entered_at)
+        return a->ready_entered_at < b->ready_entered_at;
+
+    return strcmp(a->pid, b->pid) < 0;
+}
+
 int sched_select_sjf(const Process *processes, size_t count) {
     int selected = -1;
 
@@ -30,12 +41,7 @@ int sched_select_sjf(const Process *processes, size_t count) {
             continue;
 
         if (selected == -1 ||
-            processes[i].remaining <
-                processes[selected].remaining ||
-            (processes[i].remaining ==
-                processes[selected].remaining &&
-             processes[i].ready_order <
-                processes[selected].ready_order)) {
+            sjf_before(&processes[i], &processes[selected])) {
 
             selected = (int)i;
         }
@@ -80,7 +86,7 @@ int sched_select_priority(
 
 // Priority aging
 void sched_apply_aging(
-    Process *processes, size_t count, int time
+    Process *processes, size_t count, long long time
 ) {
     for (size_t i = 0; i < count; ++i) {
         Process *p = &processes[i];
@@ -89,8 +95,7 @@ void sched_apply_aging(
             continue;
 
         long long total_waiting =
-            (long long)p->waiting_time +
-            time - p->ready_entered_at;
+            p->waiting_time + time - p->ready_entered_at;
 
         long long priority =
             (long long)p->original_priority -
@@ -101,4 +106,27 @@ void sched_apply_aging(
 
         p->current_priority = (int)priority;
     }
+}
+
+// Inverse of sched_apply_aging for one READY process: the first tick at
+// which its aged priority becomes strictly smaller than the running
+// process's priority (the preemption rule). Lets the simulator skip
+// ticks without missing an aging preemption.
+long long sched_aging_ticks_to_preempt(
+    const Process *ready, const Process *running, long long time
+) {
+    if (running->current_priority == INT_MIN)
+        return LLONG_MAX;
+
+    long long total_waiting =
+        ready->waiting_time + time - ready->ready_entered_at;
+
+    // Need original - total / INTERVAL < running priority,
+    // i.e. total / INTERVAL >= steps.
+    long long steps = (long long)ready->original_priority -
+                      running->current_priority + 1;
+
+    long long ticks = steps * AGING_INTERVAL - total_waiting;
+
+    return ticks < 1 ? 1 : ticks;
 }

@@ -18,7 +18,7 @@ typedef enum {
 } TraceEventType;
 
 typedef struct {
-    int tick;
+    long long tick;
     const char *pid;
     ProcessState from;
     ProcessState to;
@@ -37,7 +37,7 @@ void trace_init(TraceLog *log);
 // No-op when log is NULL (tracing disabled).
 void trace_add(
     TraceLog *log,
-    int tick,
+    long long tick,
     const char *pid,
     ProcessState from,
     ProcessState to,

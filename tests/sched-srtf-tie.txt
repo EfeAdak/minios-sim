@@ -1,0 +1,5 @@
+# P1 is preempted at 2 by P2; P1 (remaining 3) and P3 (burst 3)
+# both enter READY at 2, so the tie goes to the smaller PID (P1).
+P1 0 1 5
+P2 2 1 1
+P3 2 1 3

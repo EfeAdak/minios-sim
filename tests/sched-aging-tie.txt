@@ -1,0 +1,4 @@
+# Aging makes the waiting process reach the running process's priority;
+# an equal priority does not preempt, a strictly smaller one does.
+P1 0 5 20
+P2 1 3 20

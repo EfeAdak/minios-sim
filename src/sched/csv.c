@@ -50,7 +50,7 @@ int sched_print_csv(const Process *processes, size_t count) {
         const Process *p = sorted[i];
 
         print_csv_field(p->pid);
-        printf(",%d,%d,%d,%d,%d\n",
+        printf(",%d,%lld,%lld,%lld,%lld\n",
                p->arrival,
                p->completion,
                p->completion - p->arrival,

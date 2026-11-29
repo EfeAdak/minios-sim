@@ -1,0 +1,12 @@
+Gantt (FCFS):
+ [0-2147483647:IDLE] [2147483647-4294967294:P1] [4294967294-6442450941:CS] [6442450941-8589934588:P2] [8589934588-10737418235:CS] [10737418235-12884901882:P1]
+
+PID      Waiting Response  Turnaround  Completion
+P1       4294967294        0 10737418235 12884901882
+P2       4294967294 4294967294  6442450941  8589934588
+Average waiting time: 4294967294.00
+Average response time: 2147483647.00
+Average turnaround time: 8589934588.00
+CPU utilization: 50.00%
+Throughput: 0.00 processes/100 ticks
+Context switches: 2 (cost 2147483647, overhead 4294967294 ticks)

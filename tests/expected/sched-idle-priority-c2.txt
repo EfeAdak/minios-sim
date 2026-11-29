@@ -1,0 +1,12 @@
+Gantt (PRIORITY):
+ [0-3:IDLE] [3-4:P2] [4-6:CS] [6-8:P1]
+
+PID      Waiting Response  Turnaround  Completion
+P1             3        3           5           8
+P2             0        0           1           4
+Average waiting time: 1.50
+Average response time: 1.50
+Average turnaround time: 3.00
+CPU utilization: 37.50%
+Throughput: 25.00 processes/100 ticks
+Context switches: 1 (cost 2, overhead 2 ticks)

@@ -1,0 +1,4 @@
+# INT_MAX values without overlapping waits, so every policy gives the
+# same schedule; run with --compare -q 2147483647
+P1 0 1 2147483647 2147483647 2147483647
+P2 2147483647 2 1

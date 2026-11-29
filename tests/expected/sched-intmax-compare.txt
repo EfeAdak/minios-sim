@@ -1,0 +1,7 @@
+Comparison (RR quantum 2147483647, context-switch cost 0):
+Algorithm  Avg Waiting  Avg Response  Avg Turnaround  CPU Util %  Throughput  Context Switches
+FCFS              0.00          0.00   3221225471.00       66.67        0.00                 2
+SJF               0.00          0.00   3221225471.00       66.67        0.00                 2
+SRTF              0.00          0.00   3221225471.00       66.67        0.00                 2
+PRIORITY          0.00          0.00   3221225471.00       66.67        0.00                 2
+RR                0.00          0.00   3221225471.00       66.67        0.00                 2

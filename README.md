@@ -33,7 +33,9 @@ The `--trace` flag appends a process state-transition trace to the normal output
 The `--csv` flag replaces the normal output with a per-process CSV table. It cannot be combined with `--trace`.
 The `--compare` flag runs all five policies on the same workload and prints one comparison table
 (see [Algorithm Comparison](#algorithm-comparison)).
-Running `./minios` without arguments prints the usage line and exits with status 1.
+Running `./minios` without arguments prints a one-line usage message on stderr and exits with status 1.
+Every error (invalid argument, malformed input, safety limit, out of memory, failed output write)
+is reported the same way: exactly one line on stderr, nothing on stdout, exit status 1.
 
 Examples:
 
@@ -45,6 +47,56 @@ Examples:
 ./minios sched -a fcfs --csv tests/sched-io.txt > results.csv
 ./minios sched --compare -q 2 -c 1 tests/sched-srtf.txt
 ```
+
+## Scheduling Rules
+
+Time advances in integer ticks. On every tick boundary the simulator follows the course order:
+
+1. Arrivals and I/O completions enter READY, in PID order.
+2. CPU burst completion (to WAITING for the next I/O burst, or TERMINATED), then SRTF/Priority
+   preemption, then RR quantum expiry. A preempted or expired process re-enters READY at this tick.
+3. If the CPU is free, the next process is dispatched.
+
+| Policy   | Chooses from READY                          | Preempts the running process when             |
+|----------|---------------------------------------------|-----------------------------------------------|
+| FCFS     | Head of the READY queue (FIFO)              | Never                                         |
+| SJF      | Shortest next CPU burst                     | Never                                         |
+| SRTF     | Shortest remaining CPU burst                | A READY process has a **strictly** shorter remaining burst |
+| Priority | Smallest current priority value (0 beats 3) | A READY process has a **strictly** smaller current priority |
+| RR       | Head of the READY queue (FIFO)              | Its quantum (default 4, `-q`) is used up      |
+
+**Ties.** The course rule: *"For a tie in burst, remaining time or priority, compare time of entry
+into READY and then PID."*
+- SJF, SRTF and Priority break ties by the tick at which the process last entered READY
+  (earlier wins), then by PID.
+- FCFS and RR keep pure FIFO order. A preempted or expired process joins the tail, behind
+  processes that arrived or finished I/O at the same tick.
+- For SRTF and Priority, "joining the tail" means the process's READY entry time becomes the
+  current tick. A preempted process and a process arriving at the same tick therefore have the
+  same entry time, and the smaller PID wins (`tests/sched-srtf-tie.txt`).
+- PIDs are compared as plain strings (`strcmp`), so `P10` comes before `P2`. The same order is used
+  for same-tick admissions and for CSV rows.
+
+**Preemption on equal values.** An equal remaining time (SRTF) or an equal priority (Priority) never
+preempts; only a strictly better READY process does. The tie rule only orders READY candidates.
+A running process is not in READY, so it is not compared by entry time.
+This also prevents endless switch/cancel cycles between equal-priority processes when the switch cost is non-zero.
+
+**Aging (Priority).** The course guide asks for aging but does not fix its formula. This simulator uses:
+
+```text
+current priority = original priority - floor(total READY time / 5)
+```
+
+- `total READY time` is all the time the process has spent in READY so far, over its whole life.
+  It is not reset when the process runs or returns from I/O (`tests/sched-aging-io.txt`).
+- The interval of 5 ticks (`AGING_INTERVAL` in `src/sched/sched.h`) is a design decision.
+- Only READY processes age. A running process keeps the priority it had when dispatched.
+- Time spent waiting for a context switch counts as READY time.
+- Priorities may become negative; they are clamped at `INT_MIN`.
+- Aging can make a waiting process strictly better than the running one, which preempts it.
+  Reaching an equal priority does not (`tests/sched-aging-tie.txt`).
+- Aging changes are not shown in the trace.
 
 ## Context Switching
 
@@ -60,7 +112,7 @@ The course guide does not define detailed context-switch rules, so the simulator
   so processes join the ready queue at their real times and I/O keeps progressing.
 - The incoming process stays `READY` for the whole switch and becomes `RUNNING` on the first tick it executes.
   Its READY waiting time, and priority aging, therefore continue during the switch.
-- SRTF/Priority preemption is checked again as soon as the switch ends. If a better process arrived during
+- SRTF/Priority preemption is checked again as soon as the switch ends. If a strictly better process arrived during
   the switch, it preempts the incoming process before that process runs, which costs another switch.
   The preempted process never ran, so it keeps its original place in the ready queue.
   Back-to-back switches are drawn as separate `CS` segments.
@@ -199,6 +251,38 @@ To remove compiled files:
 make clean
 ```
 
+## Limits
+
+The course requires every command to finish on its own within 30 seconds.
+
+**Large values.**
+- Any non-negative `int` arrival, any positive `int` burst, and any `-q`/`-c` up to `INT_MAX` are accepted.
+- All times, waiting/response/turnaround values, switch counts and overheads are 64-bit.
+  Results beyond `INT_MAX`, for example a completion time of `12884901882`, are printed correctly.
+- Ticks in which nothing can change are processed in one step instead of one by one. These are
+  ticks without an arrival, I/O completion, burst end, switch end, quantum expiry or aging preemption.
+  A long IDLE gap or a long burst therefore costs the same as a short one.
+
+**Large workloads.** Each scheduling step scans all processes, so a run costs about
+*steps × processes*. Instead of relying on an external `timeout`, the simulator enforces fixed limits.
+The values are in `src/sched/sched.h` and were chosen from measured costs:
+
+| Limit                 | Value     | Reason |
+|-----------------------|-----------|--------|
+| Scheduling steps      | 1,000,000 per run | Bounds memory and output size (Gantt segments, trace lines) |
+| Work (steps × processes) | 225,000,000 per run | Measured at most ~17 ns per unit, so one run takes under ~4 s and `--compare` (five runs) under ~11 s |
+| Processes             | 14,999    | Derived: *n* processes need at least *n*·(*n*+1) work, so more can never fit |
+| CPU bursts (total)    | 1,000,000 | Derived: one CPU, so every CPU burst needs a step of its own |
+
+- The two derived limits are checked while parsing, so hopeless inputs are rejected before any simulation.
+- A run that would exceed a limit is rejected with one stderr line such as
+  `RR: simulation exceeds the safety limit (see README "Limits")` and exit status 1. Output is never cut short.
+- Typical workloads are far below the limits. 2,000 processes with 10,000 bursts take about a second, even with `--compare`.
+- Workloads that need millions of separate scheduling decisions are rejected. Examples:
+  - RR with `-q 1` and bursts of billions of ticks;
+  - Priority with long overlapping bursts, where aging makes the processes preempt each other every few ticks.
+- There are no other limits: input lines may have any length, and a PID may have up to 31 characters.
+
 ## Input Format
 
 Each non-empty line describes one process. Lines starting with `#` are comments.
@@ -224,10 +308,16 @@ make asan    # same tests with AddressSanitizer + UndefinedBehaviorSanitizer
 - Both targets build what they need, so they also work right after `make clean` or a fresh clone.
 - Every test prints `PASS` or `FAIL`, and the run ends with `Total: N, passed: P, failed: F`.
   If any test fails, the command exits with a non-zero status.
-- `make test` runs 74 tests:
-  - 30 hand-verified expected outputs
-  - 43 invalid inputs and invocations
+- `make test` runs 96 tests:
+  - 41 hand-verified expected outputs
+  - 47 invalid inputs, invocations and safety-limit cases
+  - 3 generated error cases: too many processes; too many CPU bursts on one 4 MB line;
+    an allocation failure forced with `ulimit -v`
+  - 4 large generated workloads (2,000 processes) that must succeed
   - the parser test (`tests/test_parser.c`, expected output `tests/expected/parser-sched-io.txt`)
+- Every command must also finish within 30 seconds, or the test fails.
+- `make asan` runs the same tests except the `ulimit -v` one: AddressSanitizer reserves a huge amount
+  of virtual memory and cannot start under `ulimit -v`. So `make asan` reports 95 tests.
 - `make asan` builds separate binaries under `build/` (`build/minios-asan`, `build/test_parser-asan`).
   The normal `./minios` is neither replaced nor rebuilt.
   Any sanitizer report (memory error, leak or undefined behavior) makes the affected test fail.
@@ -309,6 +399,17 @@ Every file in `tests/expected/` was computed by hand. `make test` runs all of th
 | `sched-io-compare.txt`    | `./minios sched --compare tests/sched-io.txt`     | Comparison on the course workload                     |
 | `sched-srtf-compare.txt`  | `./minios sched --compare tests/sched-srtf.txt`   | Comparison, default quantum 4, cost 0                 |
 | `sched-srtf-compare-q2-c1.txt` | `./minios sched --compare -q 2 -c 1 tests/sched-srtf.txt` | Comparison with RR quantum 2 and cost 1 |
+| `sched-fcfs-fcfs.txt`     | `./minios sched -a fcfs tests/sched-fcfs.txt`     | FCFS, three processes                                 |
+| `sched-fcfs-sjf.txt`      | `./minios sched -a sjf tests/sched-fcfs.txt`      | SJF picks the shorter of two waiting processes        |
+| `sched-idle-fcfs.txt`     | `./minios sched -a fcfs tests/sched-idle.txt`     | IDLE before the first arrival counts in total time    |
+| `sched-idle-priority-c2.txt` | `./minios sched -a priority -c 2 tests/sched-idle.txt` | Initial IDLE, priority choice, switch cost  |
+| `sched-srtf-tie-srtf-trace.txt` | `./minios sched -a srtf --trace tests/sched-srtf-tie.txt` | Preempted and arriving process tie on remaining time and READY entry: smaller PID wins |
+| `sched-aging-tie-priority-trace.txt` | `./minios sched -a priority --trace tests/sched-aging-tie.txt` | Aging reaches an equal priority (no preemption), then a smaller one (preemption) |
+| `sched-aging-io-priority-trace.txt` | `./minios sched -a priority --trace tests/sched-aging-io.txt` | Aging is kept across I/O                    |
+| `sched-long-line-fcfs.csv` | `./minios sched -a fcfs --csv tests/sched-long-line.txt` | A 6 KB input line (3001 bursts)                     |
+| `sched-intmax-fcfs-cmax.txt` | `./minios sched -a fcfs -c 2147483647 tests/sched-intmax.txt` | `INT_MAX` arrival, bursts and switch cost; results beyond 32 bits |
+| `sched-intmax-fcfs-cmax.csv` | `./minios sched -a fcfs -c 2147483647 --csv tests/sched-intmax.txt` | The same in CSV                       |
+| `sched-intmax-compare.txt` | `./minios sched --compare -q 2147483647 tests/sched-intmax-compare.txt` | Comparison with `INT_MAX` values    |
 
 Expected-output cases must exit with status 0 and write nothing to stderr.
 On failure, the script prints a unified diff (`-` expected, `+` actual).
@@ -318,7 +419,8 @@ On failure, the script prints a unified diff (`-` expected, `+` actual).
 Each invalid case must:
 - exit with status 1
 - leave stdout empty
-- print a specific message on stderr (for example `Invalid process at line 3`)
+- print exactly one stderr line containing a specific message (for example `Invalid process at line 3`)
+- finish within 30 seconds
 
 The covered cases are:
 - **CLI:** unknown policy and unknown option. `-q` that is `0`, negative, non-numeric or above `INT_MAX`.
@@ -327,6 +429,12 @@ The covered cases are:
   `--compare` together with `-a`, `--trace` or `--csv`.
 - **Missing or unreadable input:** a file that does not exist (in normal, `--csv` and `--compare`
   mode), and a directory given as the input file.
+- **Safety limits** (see [Limits](#limits)):
+  - RR with `-q 1` on `INT_MAX` bursts (`tests/sched-rr-huge.txt`);
+  - `--compare` where only Priority exceeds the limit (stdout stays empty);
+  - 15,000 processes;
+  - 1,000,001 CPU bursts.
+- **Allocation failure** under `ulimit -v` (normal build only).
 - **Invalid input files** in `tests/invalid/`:
 
 | Fixture                | Problem                                               |
@@ -344,9 +452,34 @@ The covered cases are:
 | `pid-too-long.txt`     | PID longer than 31 characters                         |
 | `empty.txt`            | Only comments, no processes                           |
 
+## Other Design Decisions
+
+The course guide does not fix these points. Each one is documented in the section named in brackets:
+
+- **Policies:** tie handling for running processes, the aging formula and interval, and strict
+  preemption [Scheduling Rules].
+- **Context switches:** all switch rules [Context Switching].
+- **Output formats:** the trace format [Transition Trace], CSV quoting [CSV Output], and the
+  comparison table [Algorithm Comparison].
+- **Safety limits** [Limits].
+- **Defaults:** `-a` defaults to `fcfs`. If an option is given twice, the last value wins.
+- **Completion time:** a burst whose last tick is `t-1` completes at `t`.
+  Total time runs from 0 to the last completion, so IDLE time before the first arrival counts.
+- **Row order:** the text table lists processes in input order; the CSV lists them in PID order.
+- **Input:**
+  - Priorities may be negative.
+  - Duplicate PIDs, negative arrivals and non-positive bursts are rejected.
+  - A `#` starts a comment anywhere on a line.
+
 ## Project Status
 
-Milestone 1: CPU Scheduling — In progress.
+- Milestone 1 (Module A: CPU Scheduling): **complete**.
+  - FCFS, SJF, SRTF, preemptive Priority with aging, and RR (default quantum 4).
+  - CPU/I/O bursts, the five process states, context-switch cost.
+  - Gantt chart, per-process metrics and averages.
+  - `--trace`, `--csv` and `--compare`.
+  - `make test` / `make asan` with 96 automated tests.
+- Modules B–D and the capstone: not started.
 
 ## Author
 

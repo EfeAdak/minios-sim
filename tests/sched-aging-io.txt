@@ -1,0 +1,5 @@
+# Aging is cumulative: P1 keeps its aged priority (2) when it returns
+# from I/O at 13, so it runs before P3 (priority 3) arriving at 13.
+P1 0 4 2 1 2
+P2 0 1 10
+P3 13 3 2

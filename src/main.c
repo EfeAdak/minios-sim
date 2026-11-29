@@ -139,13 +139,21 @@ int main(int argc, char *argv[]) {
 
     sched_free_processes(processes, count);
 
-    return result == 0 ? 0 : 1;
+    if (result != 0)
+        return 1;
+
+    // Output that could not be written (e.g. a full disk) is an error.
+    if (fflush(stdout) != 0 || ferror(stdout)) {
+        fprintf(stderr, "Error writing output\n");
+        return 1;
+    }
+
+    return 0;
 
 usage:
     fprintf(stderr,
-        "Usage: %s sched [-a fcfs|sjf|srtf|priority|rr] [-q quantum] [-c cs-cost] [--trace | --csv] <input-file>\n"
-        "       %s sched --compare [-q quantum] [-c cs-cost] <input-file>\n",
-        argv[0], argv[0]);
+        "Usage: %s sched [-a fcfs|sjf|srtf|priority|rr | --compare] [-q quantum] [-c cs-cost] [--trace | --csv] <input-file>\n",
+        argv[0]);
 
     return 1;
 }

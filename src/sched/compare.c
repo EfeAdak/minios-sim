@@ -63,10 +63,9 @@ int sched_compare(
 
         sched_free_processes(copy, count);
 
-        if (status != 0) {
-            fprintf(stderr, "%s simulation failed\n", POLICIES[i].name);
+        // sched_run has already printed a one-line error.
+        if (status != 0)
             return -1;
-        }
     }
 
     printf("Comparison (RR quantum %d, context-switch cost %d):\n",
@@ -80,7 +79,7 @@ int sched_compare(
     for (size_t i = 0; i < POLICY_COUNT; ++i) {
         const SchedMetrics *m = &results[i];
 
-        printf("%-9s  %11.2f  %12.2f  %14.2f  %10.2f  %10.2f  %16d\n",
+        printf("%-9s  %11.2f  %12.2f  %14.2f  %10.2f  %10.2f  %16lld\n",
                POLICIES[i].name,
                m->avg_waiting, m->avg_response, m->avg_turnaround,
                m->cpu_utilization, m->throughput,

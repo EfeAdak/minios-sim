@@ -36,10 +36,12 @@ typedef struct {
 
     ProcessState state;
 
-    int first_dispatch;
-    int completion;
-    int waiting_time;
-    int ready_entered_at;
+    // Times are 64-bit: arrival + bursts + switch overhead can
+    // exceed INT_MAX even though every input value fits in an int.
+    long long first_dispatch;
+    long long completion;
+    long long waiting_time;
+    long long ready_entered_at;
 
     unsigned long ready_order;
 } Process;
@@ -64,9 +66,9 @@ typedef struct {
     double cpu_utilization;   // percent
     double throughput;        // processes per 100 ticks
 
-    int total_time;
-    int busy_time;
-    int context_switches;
+    long long total_time;
+    long long busy_time;
+    long long context_switches;
     long long cs_overhead;    // context_switches * cs_cost
 } SchedMetrics;
 
@@ -74,12 +76,42 @@ typedef struct {
 void sched_compute_metrics(
     const Process *processes,
     size_t count,
-    int total_time,
-    int busy_time,
-    int context_switches,
+    long long total_time,
+    long long busy_time,
+    long long context_switches,
     int cs_cost,
     SchedMetrics *metrics
 );
+
+// Safety limits (see README "Limits"). The simulation skips over ticks in
+// which nothing can change, so its cost depends on the number of scheduling
+// steps (tick boundaries where something happens), not on the size of the
+// time values. Each step scans every process, so a run costs about
+// steps * processes ("work"). A run that would exceed a limit is rejected
+// with a one-line error instead of being cut short.
+//
+// SCHED_MAX_STEPS bounds memory and output size (Gantt segments and trace
+// lines grow with the number of steps).
+#ifndef SCHED_MAX_STEPS
+#define SCHED_MAX_STEPS 1000000LL
+#endif
+// SCHED_MAX_WORK bounds the running time. Measured cost is at most about
+// 17 ns per unit (Priority, unoptimized build), so one run stays below
+// about 4 s and --compare (five runs) below about 11 s, well inside the
+// 30-second course limit even on a slower machine.
+#ifndef SCHED_MAX_WORK
+#define SCHED_MAX_WORK 225000000LL
+#endif
+// Derived limits checked while parsing, so hopeless inputs are rejected
+// before the simulation starts:
+// - every process needs a step of its own (plus one final step) and every
+//   step scans all processes, so n processes cost at least n * (n + 1);
+//   14999 is the largest n for which that fits in SCHED_MAX_WORK;
+// - there is one CPU, so every CPU burst ends in a step of its own and
+//   more CPU bursts than SCHED_MAX_STEPS never fit.
+#ifndef SCHED_MAX_PROCESSES
+#define SCHED_MAX_PROCESSES 14999
+#endif
 
 typedef enum {
     SCHED_OUTPUT_TEXT,   // Gantt chart, table and metrics
@@ -131,7 +163,13 @@ int sched_priority_before(
 );
 
 void sched_apply_aging(
-    Process *processes, size_t count, int time
+    Process *processes, size_t count, long long time
+);
+
+// Ticks from `time` until aging makes the READY process `ready` strictly
+// better than the running process `running` (LLONG_MAX if never).
+long long sched_aging_ticks_to_preempt(
+    const Process *ready, const Process *running, long long time
 );
 
 #endif

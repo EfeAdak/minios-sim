@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs every deterministic test: hand-verified expected outputs, invalid
-# inputs / CLI errors and (when built) the parser test.
+# inputs / CLI errors, safety limits, large workloads and (when built) the
+# parser test. Every command must also finish within TIME_LIMIT seconds.
 #
 # Usually started by `make test` or `make asan`. Direct use, from any
 # directory after `make`:  bash tests/run-sched-tests.sh
@@ -8,10 +9,13 @@
 # Environment:
 #   MINIOS       simulator binary to test        (default: ./minios)
 #   TEST_PARSER  parser test binary; skipped when unset
+#   SANITIZER    set by `make asan`; skips the memory-limit (ulimit) test,
+#                which cannot run under AddressSanitizer
 
 cd "$(dirname "$0")/.." || exit 1
 
 MINIOS=${MINIOS:-./minios}
+TIME_LIMIT=30
 
 if [ ! -x "$MINIOS" ]; then
     echo "error: $MINIOS not found; run 'make' or 'make test'" >&2
@@ -33,6 +37,14 @@ cases=(
     "sched-srtf-srtf-c2.txt|sched -a srtf -c 2 tests/sched-srtf.txt"
     "sched-priority-priority-c1.txt|sched -a priority -c 1 tests/sched-priority.txt"
     "sched-rr-rr-q2-c1.txt|sched -a rr -q 2 -c 1 tests/sched-rr.txt"
+    "sched-fcfs-fcfs.txt|sched -a fcfs tests/sched-fcfs.txt"
+    "sched-fcfs-sjf.txt|sched -a sjf tests/sched-fcfs.txt"
+    "sched-idle-fcfs.txt|sched -a fcfs tests/sched-idle.txt"
+    "sched-idle-priority-c2.txt|sched -a priority -c 2 tests/sched-idle.txt"
+    # tie rules and aging
+    "sched-srtf-tie-srtf-trace.txt|sched -a srtf --trace tests/sched-srtf-tie.txt"
+    "sched-aging-tie-priority-trace.txt|sched -a priority --trace tests/sched-aging-tie.txt"
+    "sched-aging-io-priority-trace.txt|sched -a priority --trace tests/sched-aging-io.txt"
     # transition trace
     "sched-io-fcfs-trace.txt|sched -a fcfs --trace tests/sched-io.txt"
     "sched-srtf-srtf-trace.txt|sched -a srtf --trace tests/sched-srtf.txt"
@@ -53,14 +65,19 @@ cases=(
     "sched-priority-priority-c1.csv|sched -a priority -c 1 --csv tests/sched-priority.txt"
     "sched-rr-rr-q2-c1.csv|sched -a rr -q 2 -c 1 --csv tests/sched-rr.txt"
     "sched-csv-escape-fcfs.csv|sched -a fcfs --csv tests/sched-csv-escape.txt"
+    "sched-long-line-fcfs.csv|sched -a fcfs --csv tests/sched-long-line.txt"
     # algorithm comparison
     "sched-io-compare.txt|sched --compare tests/sched-io.txt"
     "sched-srtf-compare.txt|sched --compare tests/sched-srtf.txt"
     "sched-srtf-compare-q2-c1.txt|sched --compare -q 2 -c 1 tests/sched-srtf.txt"
+    # values at INT_MAX (results beyond 32 bits)
+    "sched-intmax-fcfs-cmax.txt|sched -a fcfs -c 2147483647 tests/sched-intmax.txt"
+    "sched-intmax-fcfs-cmax.csv|sched -a fcfs -c 2147483647 --csv tests/sched-intmax.txt"
+    "sched-intmax-compare.txt|sched --compare -q 2147483647 tests/sched-intmax-compare.txt"
 )
 
-# Invalid invocations: must exit 1, leave stdout empty and print a stderr
-# message containing the given text.
+# Invalid invocations: must exit 1, leave stdout empty and print exactly
+# one stderr line containing the given text.
 # expected stderr text | minios arguments
 errors=(
     # CLI options
@@ -68,6 +85,7 @@ errors=(
     "Invalid context-switch cost|sched -a fcfs -c -1 --csv tests/sched-io.txt"
     "Invalid context-switch cost|sched -a fcfs -c abc tests/sched-io.txt"
     "Invalid context-switch cost|sched -a fcfs -c 1.5 tests/sched-io.txt"
+    "Invalid context-switch cost|sched -a fcfs -c 2147483648 tests/sched-io.txt"
     "Unknown scheduling policy|sched -a bogus --csv tests/sched-io.txt"
     "Quantum requires RR policy|sched -a fcfs -q 2 --csv tests/sched-io.txt"
     "Quantum requires RR policy|sched -q 2 tests/sched-io.txt"
@@ -109,6 +127,10 @@ errors=(
     "Could not read valid processes|sched -a fcfs tests/invalid/empty.txt"
     "Invalid process at line 3|sched -a rr --csv tests/invalid/duplicate-pid.txt"
     "Invalid process at line 2|sched --compare tests/invalid/even-bursts.txt"
+    # safety limits: rejected quickly instead of running for hours
+    "RR: simulation exceeds the safety limit|sched -a rr -q 1 tests/sched-rr-huge.txt"
+    "RR: simulation exceeds the safety limit|sched -a rr -q 1 --csv tests/sched-rr-huge.txt"
+    "PRIORITY: simulation exceeds the safety limit|sched --compare tests/sched-intmax.txt"
 )
 
 pass=0
@@ -116,60 +138,102 @@ fail=0
 err_file="$tmpdir/stderr"
 out_file="$tmpdir/stdout"
 
+# Runs minios (or the given command) with stdout/stderr captured;
+# sets `status` and `elapsed` (seconds).
+run() {
+    local start=$SECONDS
+    "$@" > "$out_file" 2> "$err_file"
+    status=$?
+    elapsed=$((SECONDS - start))
+}
+
 # A sanitizer report on stderr fails the test even if the output matched.
 sanitizer_report() {
     grep -qE 'ERROR: [A-Za-z]+Sanitizer|runtime error:|SUMMARY: [A-Za-z]+Sanitizer' "$err_file"
+}
+
+in_time() {
+    [ "$elapsed" -lt "$TIME_LIMIT" ]
+}
+
+# Error contract: exit 1, empty stdout, exactly one stderr line that
+# contains $1, no sanitizer report.
+check_error() {
+    [ "$status" -eq 1 ] && [ ! -s "$out_file" ] &&
+        [ "$(wc -l < "$err_file")" -eq 1 ] &&
+        grep -qiF -- "$1" "$err_file" && ! sanitizer_report && in_time
+}
+
+report() {   # report <ok> <label>
+    if [ "$1" -eq 0 ]; then
+        echo "PASS  $2"
+        pass=$((pass + 1))
+    else
+        echo "FAIL  $2 (exit=$status, ${elapsed}s)"
+        head -c 2000 "$err_file"
+        fail=$((fail + 1))
+    fi
 }
 
 for entry in "${cases[@]}"; do
     expected="tests/expected/${entry%%|*}"
     read -r -a args <<< "${entry#*|}"
 
-    "$MINIOS" "${args[@]}" > "$out_file" 2> "$err_file"
-    status=$?
+    run "$MINIOS" "${args[@]}"
 
-    if [ "$status" -eq 0 ] && [ ! -s "$err_file" ] &&
-       diff -u "$expected" "$out_file"; then
-        echo "PASS  ${args[*]}"
-        pass=$((pass + 1))
-    else
-        echo "FAIL  ${args[*]} (exit=$status)"
-        cat "$err_file"
-        fail=$((fail + 1))
-    fi
+    [ "$status" -eq 0 ] && [ ! -s "$err_file" ] && in_time &&
+        diff -u "$expected" "$out_file"
+    report $? "${args[*]}"
 done
 
 for entry in "${errors[@]}"; do
     message="${entry%%|*}"
     read -r -a args <<< "${entry#*|}"
 
-    "$MINIOS" "${args[@]}" > "$out_file" 2> "$err_file"
-    status=$?
+    run "$MINIOS" "${args[@]}"
+    check_error "$message"
+    report $? "(error) ${args[*]}: expects [$message]"
+done
 
-    if [ "$status" -eq 1 ] && [ ! -s "$out_file" ] &&
-       grep -qF -- "$message" "$err_file" && ! sanitizer_report; then
-        echo "PASS  (error) ${args[*]}"
-        pass=$((pass + 1))
-    else
-        echo "FAIL  (error) ${args[*]}: exit=$status, expected stderr [$message]"
-        cat "$out_file" "$err_file"
-        fail=$((fail + 1))
-    fi
+# Generated inputs (too large to keep in the repository).
+awk 'BEGIN { for (i = 0; i < 15000; ++i) print "P" i " 0 1 1" }' \
+    > "$tmpdir/procs.txt"
+run "$MINIOS" sched "$tmpdir/procs.txt"
+check_error "Too many processes at line 15000 (limit 14999)"
+report $? "(error) 15000 processes"
+
+awk 'BEGIN { printf "P1 0 1"; for (i = 0; i < 2000001; ++i) printf " 1"; print "" }' \
+    > "$tmpdir/bursts.txt"
+run "$MINIOS" sched "$tmpdir/bursts.txt"
+check_error "Too many CPU bursts at line 1 (limit 1000000)"
+report $? "(error) 1000001 CPU bursts on one 4 MB line"
+
+if [ -z "$SANITIZER" ]; then
+    # Allocation failures are errors too: same contract, never success.
+    run bash -c 'ulimit -v 8000 && exec "$0" sched --csv "$1"' \
+        "$MINIOS" "$tmpdir/bursts.txt"
+    check_error "out of memory"
+    report $? "(error) allocation failure under ulimit -v 8000"
+fi
+
+# Large valid workloads: must succeed (exit 0, nothing on stderr) in time.
+awk 'BEGIN {
+    for (i = 0; i < 2000; ++i)
+        printf "P%d %d %d %d %d %d %d %d\n", i, (i * 7) % 3000, i % 10,
+               1 + i % 13, 1 + i % 5, 1 + (i * 3) % 11, 1 + i % 4, 1 + (i * 5) % 9
+}' > "$tmpdir/large.txt"
+for args in "--compare -c 1" "--compare -q 1" "-a priority -c 2 --trace" "-a rr -q 1 --csv"; do
+    read -r -a extra <<< "$args"
+    run "$MINIOS" sched "${extra[@]}" "$tmpdir/large.txt"
+    [ "$status" -eq 0 ] && [ ! -s "$err_file" ] && [ -s "$out_file" ] && in_time
+    report $? "(large) sched $args <2000 processes, 10000 bursts> in ${elapsed}s"
 done
 
 if [ -n "$TEST_PARSER" ]; then
-    "$TEST_PARSER" > "$out_file" 2> "$err_file"
-    status=$?
-
-    if [ "$status" -eq 0 ] && [ ! -s "$err_file" ] &&
-       diff -u tests/expected/parser-sched-io.txt "$out_file"; then
-        echo "PASS  (parser) $TEST_PARSER"
-        pass=$((pass + 1))
-    else
-        echo "FAIL  (parser) $TEST_PARSER (exit=$status)"
-        cat "$err_file"
-        fail=$((fail + 1))
-    fi
+    run "$TEST_PARSER"
+    [ "$status" -eq 0 ] && [ ! -s "$err_file" ] && in_time &&
+        diff -u tests/expected/parser-sched-io.txt "$out_file"
+    report $? "(parser) $TEST_PARSER"
 fi
 
 echo "Total: $((pass + fail)), passed: $pass, failed: $fail"

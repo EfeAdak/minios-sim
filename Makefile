@@ -9,7 +9,7 @@ HDR = src/sched/sched.h src/sched/trace.h
 BUILD = build
 PARSER_SRC = tests/test_parser.c src/sched/parser.c
 SANFLAGS = -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
-SAN_ENV = ASAN_OPTIONS=detect_leaks=1:exitcode=86 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1:exitcode=86
+SAN_ENV = SANITIZER=1 ASAN_OPTIONS=detect_leaks=1:exitcode=86 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1:exitcode=86
 
 all: $(TARGET)
 

@@ -1,0 +1,3 @@
+# INT_MAX arrival and bursts; completion times exceed 32 bits
+P1 2147483647 0 2147483647 2147483647 2147483647
+P2 2147483647 1 2147483647
