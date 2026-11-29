@@ -34,6 +34,11 @@ cases=(
     "sched-aging-priority.csv|sched -a priority --csv tests/sched-aging.txt"
     "sched-priority-priority-c1.csv|sched -a priority -c 1 --csv tests/sched-priority.txt"
     "sched-rr-rr-q2-c1.csv|sched -a rr -q 2 -c 1 --csv tests/sched-rr.txt"
+    "sched-csv-escape-fcfs.csv|sched -a fcfs --csv tests/sched-csv-escape.txt"
+    # algorithm comparison
+    "sched-io-compare.txt|sched --compare tests/sched-io.txt"
+    "sched-srtf-compare.txt|sched --compare tests/sched-srtf.txt"
+    "sched-srtf-compare-q2-c1.txt|sched --compare -q 2 -c 1 tests/sched-srtf.txt"
 )
 
 # Invalid invocations: must exit 1, print to stderr, leave stdout empty.
@@ -44,6 +49,12 @@ errors=(
     "sched -a fcfs -q 2 --csv tests/sched-io.txt"
     "sched -a fcfs --csv tests/does-not-exist.txt"
     "sched -a fcfs --csv"
+    "sched --compare -a fcfs tests/sched-io.txt"
+    "sched --compare --trace tests/sched-io.txt"
+    "sched --compare --csv tests/sched-io.txt"
+    "sched --compare -q 0 tests/sched-io.txt"
+    "sched --compare -c -1 tests/sched-io.txt"
+    "sched --compare tests/does-not-exist.txt"
 )
 
 pass=0

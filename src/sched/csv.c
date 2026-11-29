@@ -11,6 +11,26 @@ static int compare_pid(const void *a, const void *b) {
     return strcmp(pa->pid, pb->pid);
 }
 
+// RFC 4180: a field containing a comma or double quote is
+// enclosed in double quotes, with inner quotes doubled.
+// (The parser already rejects whitespace, CR and LF in PIDs.)
+static void print_csv_field(const char *text) {
+    if (strpbrk(text, ",\"") == NULL) {
+        fputs(text, stdout);
+        return;
+    }
+
+    putchar('"');
+
+    for (const char *c = text; *c != '\0'; ++c) {
+        if (*c == '"')
+            putchar('"');
+        putchar(*c);
+    }
+
+    putchar('"');
+}
+
 int sched_print_csv(const Process *processes, size_t count) {
     const Process **sorted = malloc(count * sizeof *sorted);
 
@@ -29,8 +49,8 @@ int sched_print_csv(const Process *processes, size_t count) {
     for (size_t i = 0; i < count; ++i) {
         const Process *p = sorted[i];
 
-        printf("%s,%d,%d,%d,%d,%d\n",
-               p->pid,
+        print_csv_field(p->pid);
+        printf(",%d,%d,%d,%d,%d\n",
                p->arrival,
                p->completion,
                p->completion - p->arrival,

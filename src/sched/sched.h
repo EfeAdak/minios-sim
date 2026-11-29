@@ -83,7 +83,8 @@ void sched_compute_metrics(
 
 typedef enum {
     SCHED_OUTPUT_TEXT,   // Gantt chart, table and metrics
-    SCHED_OUTPUT_CSV     // per-process CSV only
+    SCHED_OUTPUT_CSV,    // per-process CSV only
+    SCHED_OUTPUT_NONE    // print nothing; results via `metrics`
 } SchedOutput;
 
 // `trace` non-zero appends a state-transition trace to the text output
@@ -101,8 +102,19 @@ int sched_run(
 );
 
 // Prints "pid,arrival,completion,turnaround,waiting,response" and one
-// row per process, sorted by PID (strcmp order). Returns 0 or -1.
+// row per process, sorted by PID (strcmp order). PIDs containing a comma
+// or double quote are quoted as in RFC 4180. Returns 0 or -1.
 int sched_print_csv(const Process *processes, size_t count);
+
+// Runs all five policies on independent copies of `processes` (which is
+// left untouched) and prints one comparison table. `quantum` only affects
+// RR; `cs_cost` applies to every policy. Returns 0 or -1.
+int sched_compare(
+    const Process *processes,
+    size_t count,
+    int quantum,
+    int cs_cost
+);
 
 int sched_select_fcfs(const Process *processes, size_t count);
 

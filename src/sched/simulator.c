@@ -118,7 +118,8 @@ int sched_run(
         quantum <= 0 || cs_cost < 0)
         return -1;
 
-    // CSV mode prints nothing but the CSV table.
+    // CSV mode prints nothing but the CSV table;
+    // NONE mode prints nothing at all.
     int text = output == SCHED_OUTPUT_TEXT;
 
     // Trace events are buffered and printed after the
@@ -347,7 +348,9 @@ int sched_run(
 
     if (!text) {
         trace_free(&trace_log);
-        return sched_print_csv(processes, count);
+        return output == SCHED_OUTPUT_CSV
+            ? sched_print_csv(processes, count)
+            : 0;
     }
 
     print_segment(processes, previous_running,

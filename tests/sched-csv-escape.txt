@@ -1,0 +1,4 @@
+# pid arrival priority bursts
+# PIDs with characters that need CSV quoting (comma, double quote).
+B"2 1 1 1
+A,1 0 1 1

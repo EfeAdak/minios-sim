@@ -14,6 +14,8 @@ int main(int argc, char *argv[]) {
     int quantum_set = 0;
     int cs_cost = 0;
     int trace = 0;
+    int compare = 0;
+    int policy_set = 0;
     SchedOutput output = SCHED_OUTPUT_TEXT;
 
     if (argc < 3 || strcmp(argv[1], "sched") != 0) {
@@ -25,6 +27,8 @@ int main(int argc, char *argv[]) {
         if (strcmp(argv[i], "-a") == 0) {
             if (++i >= argc)
                 goto usage;
+
+            policy_set = 1;
 
             if (strcmp(argv[i], "fcfs") == 0)
                 policy = POLICY_FCFS;
@@ -84,6 +88,9 @@ int main(int argc, char *argv[]) {
         } else if (strcmp(argv[i], "--csv") == 0) {
             output = SCHED_OUTPUT_CSV;
 
+        } else if (strcmp(argv[i], "--compare") == 0) {
+            compare = 1;
+
         } else if (argv[i][0] == '-' || path != NULL) {
             goto usage;
 
@@ -95,7 +102,19 @@ int main(int argc, char *argv[]) {
     if (path == NULL)
         goto usage;
 
-    if (quantum_set && policy != POLICY_RR) {
+    if (compare) {
+        // --compare runs every policy and prints one table.
+        if (policy_set) {
+            fprintf(stderr, "--compare cannot be combined with -a\n");
+            return 1;
+        }
+
+        if (trace || output == SCHED_OUTPUT_CSV) {
+            fprintf(stderr,
+                    "--compare cannot be combined with --trace or --csv\n");
+            return 1;
+        }
+    } else if (quantum_set && policy != POLICY_RR) {
         fprintf(stderr, "Quantum requires RR policy\n");
         return 1;
     }
@@ -113,9 +132,10 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    int result = sched_run(
-        processes, count, policy, quantum, cs_cost, trace, output, NULL
-    );
+    int result = compare
+        ? sched_compare(processes, count, quantum, cs_cost)
+        : sched_run(processes, count, policy, quantum,
+                    cs_cost, trace, output, NULL);
 
     sched_free_processes(processes, count);
 
@@ -123,8 +143,9 @@ int main(int argc, char *argv[]) {
 
 usage:
     fprintf(stderr,
-        "Usage: %s sched [-a fcfs|sjf|srtf|priority|rr] [-q quantum] [-c cs-cost] [--trace | --csv] <input-file>\n",
-        argv[0]);
+        "Usage: %s sched [-a fcfs|sjf|srtf|priority|rr] [-q quantum] [-c cs-cost] [--trace | --csv] <input-file>\n"
+        "       %s sched --compare [-q quantum] [-c cs-cost] <input-file>\n",
+        argv[0], argv[0]);
 
     return 1;
 }

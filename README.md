@@ -24,12 +24,15 @@ MiniOS-Sim is a command-line operating systems simulator developed in C11 for th
 ```bash
 make
 ./minios sched [-a fcfs|sjf|srtf|priority|rr] [-q quantum] [-c cs-cost] [--trace | --csv] <input-file>
+./minios sched --compare [-q quantum] [-c cs-cost] <input-file>
 ```
 
 The scheduling policy defaults to `fcfs`. The `-q` option (default `4`) is only accepted with `-a rr`.
 The `-c` option sets the context-switch cost in ticks (default `0`, any non-negative integer, all policies).
 The `--trace` flag appends a process state-transition trace to the normal output.
 The `--csv` flag replaces the normal output with a per-process CSV table. It cannot be combined with `--trace`.
+The `--compare` flag runs all five policies on the same workload and prints one comparison table
+(see [Algorithm Comparison](#algorithm-comparison)).
 Running `./minios` without arguments prints the usage line and exits with status 1.
 
 Examples:
@@ -40,6 +43,7 @@ Examples:
 ./minios sched -a rr -q 2 -c 1 tests/sched-rr.txt
 ./minios sched -a srtf -c 2 --trace tests/sched-srtf.txt
 ./minios sched -a fcfs --csv tests/sched-io.txt > results.csv
+./minios sched --compare -q 2 -c 1 tests/sched-srtf.txt
 ```
 
 ## Context Switching
@@ -154,10 +158,40 @@ P2,1,3,2,1,1
   `waiting` includes context-switch time, and `response` is measured to the first executed tick.
 - Rows are sorted by PID using plain string comparison (`strcmp`), not input order.
   This is the same PID order used for same-tick admissions, so `P10` sorts before `P2`.
-- No Gantt chart, metrics, trace or other text is written to stdout. Fields are plain integers and
-  PIDs (PIDs cannot contain spaces), so no quoting is needed.
+- No Gantt chart, metrics, trace or other text is written to stdout.
+- **PID rules and quoting**: a PID is any token of up to 31 characters that does not start with `#`.
+  The parser splits on whitespace, so a PID can never contain a space, tab, CR or LF.
+  A PID may contain a comma or double quote. Such a PID is written as an RFC 4180 quoted field,
+  with inner quotes doubled, for example `A,1` becomes `"A,1"` and `B"2` becomes `"B""2"`.
+  All other PIDs are written unchanged, and the numeric fields never need quoting.
 - `--csv` with `--trace` is rejected because the trace would mix into the CSV.
   The error goes to stderr with exit status 1, like every other invalid argument, and stdout stays empty.
+
+## Algorithm Comparison
+
+`--compare` runs FCFS, SJF, SRTF, preemptive Priority with aging, and RR on the same workload,
+then prints a single table. No Gantt charts or process tables are printed in this mode.
+
+```text
+$ ./minios sched --compare tests/sched-srtf.txt
+Comparison (RR quantum 4, context-switch cost 0):
+Algorithm  Avg Waiting  Avg Response  Avg Turnaround  CPU Util %  Throughput  Context Switches
+FCFS              4.00          4.00            7.67      100.00       27.27                 2
+SJF               3.33          3.33            7.00      100.00       27.27                 2
+SRTF              1.67          0.00            5.33      100.00       27.27                 4
+PRIORITY          1.67          0.00            5.33      100.00       27.27                 4
+RR                3.33          2.00            7.00      100.00       27.27                 3
+```
+
+- Each policy runs on its own deep copy of the loaded workload, burst arrays included.
+  The original is never run, so one policy's state changes cannot affect another.
+- Values come straight from each run's `SchedMetrics`. They are neither recomputed nor parsed from text,
+  so every row matches a separate `./minios sched -a <policy> ...` run.
+  `Throughput` uses the same unit as the normal output (processes per 100 ticks).
+- `-c` applies the same context-switch cost to all five policies.
+- `-q` changes only RR's quantum (default 4) and is allowed without `-a rr` in this mode.
+- `--compare` cannot be combined with `-a`, `--trace` or `--csv`. These combinations, and invalid
+  `-q`/`-c` values, are rejected with a message on stderr, exit status 1 and empty stdout.
 
 To remove compiled files:
 
@@ -248,9 +282,13 @@ bash tests/run-sched-tests.sh
 | `sched-aging-priority.csv` | `./minios sched -a priority --csv tests/sched-aging.txt` | Priority with aging, cost 0                    |
 | `sched-priority-priority-c1.csv` | `./minios sched -a priority -c 1 --csv tests/sched-priority.txt` | Priority with switch cost      |
 | `sched-rr-rr-q2-c1.csv`   | `./minios sched -a rr -q 2 -c 1 --csv tests/sched-rr.txt` | RR with switch cost                            |
+| `sched-csv-escape-fcfs.csv` | `./minios sched -a fcfs --csv tests/sched-csv-escape.txt` | RFC 4180 quoting of PIDs with `,` and `"` |
+| `sched-io-compare.txt`    | `./minios sched --compare tests/sched-io.txt`     | Comparison on the course workload                     |
+| `sched-srtf-compare.txt`  | `./minios sched --compare tests/sched-srtf.txt`   | Comparison, default quantum 4, cost 0                 |
+| `sched-srtf-compare-q2-c1.txt` | `./minios sched --compare -q 2 -c 1 tests/sched-srtf.txt` | Comparison with RR quantum 2 and cost 1 |
 
 The script also runs invalid invocations, for example `--csv --trace`, a negative cost, an unknown policy,
-`-q` without RR, a missing file or no input file. Each must exit with status 1, write to stderr and leave stdout empty.
+`-q` without RR, a missing file, no input file, or `--compare` with `-a`, `--trace`, `--csv` or invalid `-q`/`-c`. Each must exit with status 1, write to stderr and leave stdout empty.
 
 The script prints `PASS`/`FAIL` for each case plus a unified diff for any failure.
 Expected-output cases must also exit with status 0. The script exits with status 0 only when all cases pass.

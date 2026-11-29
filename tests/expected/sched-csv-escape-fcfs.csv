@@ -1,0 +1,3 @@
+pid,arrival,completion,turnaround,waiting,response
+"A,1",0,1,1,0,0
+"B""2",1,2,1,0,0
