@@ -481,6 +481,29 @@ The course guide does not fix these points. Each one is documented in the sectio
   - `make test` / `make asan` with 96 automated tests.
 - Modules B–D and the capstone: not started.
 
-## Author
+## Student Information
 
-Efe Adak
+| Field                 | Value |
+|-----------------------|-------|
+| Student Name          | Efe Adak |
+| Student Number        | Not included: this repository is public. It is provided with the course submission. |
+| Personal Variant (v)  | 12 |
+
+### Assigned Variants
+
+None of these variants is implemented yet. Each one will be developed in its milestone.
+
+| Area                           | Variant         |
+|--------------------------------|-----------------|
+| Extra Scheduling Policy        | HRRN            |
+| Synchronization Problem        | Sleeping Barber |
+| Extra Memory Allocator         | Buddy System    |
+| Extra Page Replacement Policy  | Clock           |
+
+### Capstone
+
+Selected: **Integrated Kernel** (`run`). Not started yet.
+
+### Bonus Work
+
+None attempted so far.
