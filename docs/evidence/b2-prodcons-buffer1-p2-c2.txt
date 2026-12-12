@@ -1,0 +1,94 @@
+B2 producer-consumer: instructor's required test (buffer size 1, 2 producers, 2 consumers)
+=========================================================================================
+Date:      2026-12-12 16:33 +0300
+Commit:    3e13c06 + uncommitted B2 changes
+System:    Ubuntu 24.04.1 LTS, WSL2 kernel 6.6.87.2-microsoft-standard-WSL2, 20 logical CPUs
+Compiler:  gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+Build:     make (normal build, no sanitizer)
+
+1) Command and complete output
+------------------------------
+$ ./minios sync prodcons -b 1 -p 2 -c 2 -n 20
+Producer-consumer: 2 producers, 2 consumers, buffer size 1, 20 items
+Events (buffer order):
+     1 PUT  P1   item=1 slot=0 count=1/1
+     2 TAKE C1   item=1 slot=0 count=0/1
+     3 PUT  P2   item=11 slot=0 count=1/1
+     4 TAKE C2   item=11 slot=0 count=0/1
+     5 PUT  P1   item=2 slot=0 count=1/1
+     6 TAKE C1   item=2 slot=0 count=0/1
+     7 PUT  P2   item=12 slot=0 count=1/1
+     8 TAKE C2   item=12 slot=0 count=0/1
+     9 PUT  P1   item=3 slot=0 count=1/1
+    10 TAKE C1   item=3 slot=0 count=0/1
+    11 PUT  P2   item=13 slot=0 count=1/1
+    12 TAKE C2   item=13 slot=0 count=0/1
+    13 PUT  P1   item=4 slot=0 count=1/1
+    14 TAKE C1   item=4 slot=0 count=0/1
+    15 PUT  P2   item=14 slot=0 count=1/1
+    16 TAKE C2   item=14 slot=0 count=0/1
+    17 PUT  P1   item=5 slot=0 count=1/1
+    18 TAKE C1   item=5 slot=0 count=0/1
+    19 PUT  P2   item=15 slot=0 count=1/1
+    20 TAKE C2   item=15 slot=0 count=0/1
+    21 PUT  P1   item=6 slot=0 count=1/1
+    22 TAKE C1   item=6 slot=0 count=0/1
+    23 PUT  P2   item=16 slot=0 count=1/1
+    24 TAKE C2   item=16 slot=0 count=0/1
+    25 PUT  P1   item=7 slot=0 count=1/1
+    26 TAKE C1   item=7 slot=0 count=0/1
+    27 PUT  P2   item=17 slot=0 count=1/1
+    28 TAKE C2   item=17 slot=0 count=0/1
+    29 PUT  P1   item=8 slot=0 count=1/1
+    30 TAKE C1   item=8 slot=0 count=0/1
+    31 PUT  P2   item=18 slot=0 count=1/1
+    32 TAKE C2   item=18 slot=0 count=0/1
+    33 PUT  P1   item=9 slot=0 count=1/1
+    34 TAKE C1   item=9 slot=0 count=0/1
+    35 PUT  P2   item=19 slot=0 count=1/1
+    36 TAKE C2   item=19 slot=0 count=0/1
+    37 PUT  P1   item=10 slot=0 count=1/1
+    38 TAKE C1   item=10 slot=0 count=0/1
+    39 PUT  P2   item=20 slot=0 count=1/1
+    40 TAKE C2   item=20 slot=0 count=0/1
+Produced: 20 items, checksum 210
+Consumed: 20 items, checksum 210
+Per producer: P1=10 P2=10
+Per consumer: C1=10 C2=10
+Exactly once: all 20 item IDs (1-20) put once and taken once
+FIFO: every take returned the oldest item in the buffer
+Invariant checks: 40 passed (0 <= count <= 1, count = puts - takes)
+Max buffer fill: 1/1
+Elapsed time: 0.910 ms
+Result: VERIFIED
+(exit status 0)
+
+2) Exactly-once check from the logs (independent of the program's summary)
+--------------------------------------------------------------------------
+Item IDs in the producer (PUT) log lines, sorted:
+$ grep ' PUT ' output | sed 's/.*item=\([0-9]*\).*/\1/' | sort -n
+1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 
+Item IDs in the consumer (TAKE) log lines, sorted:
+1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 
+
+PUT lines: 20, TAKE lines: 20
+Duplicate IDs among PUT lines: 0, among TAKE lines: 0
+PUT IDs == TAKE IDs == {1..20}: yes -> every item was produced once and consumed exactly once
+
+FIFO check: item IDs in log order
+  PUT  order: 1 11 2 12 3 13 4 14 5 15 6 16 7 17 8 18 9 19 10 20 
+  TAKE order: 1 11 2 12 3 13 4 14 5 15 6 16 7 17 8 18 9 19 10 20 
+  identical -> items left the buffer in the order they entered (FIFO)
+
+3) Full replay by the test-suite checker (tests/check-prodcons-log.awk)
+-----------------------------------------------------------------------
+$ awk -v P=2 -v C=2 -v B=1 -v N=20 -f tests/check-prodcons-log.awk output
+OK full=20 empty=20 max=1
+(full=20 empty=20: with one slot the buffer is full after every PUT and empty after every TAKE)
+
+4) Same test in the automated suites
+------------------------------------
+tests/run-sync-tests.sh runs -b 1 -p 2 -c 2 -n 100 three times under make test, make asan and make tsan:
+PASS  (prodcons) -b 1 -p 2 -c 2 -n 100, run 1: every ID exactly once in PUT and TAKE logs, FIFO, full/empty alternate [OK full=100 empty=100 max=1]
+PASS  (prodcons) -b 1 -p 2 -c 2 -n 100, run 2: every ID exactly once in PUT and TAKE logs, FIFO, full/empty alternate [OK full=100 empty=100 max=1]
+PASS  (prodcons) -b 1 -p 2 -c 2 -n 100, run 3: every ID exactly once in PUT and TAKE logs, FIFO, full/empty alternate [OK full=100 empty=100 max=1]

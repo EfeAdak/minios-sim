@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Module B tests (B1 shared counter so far). Started by `make test`,
+# Module B tests (B1 shared counter, B2 producer-consumer). Started by `make test`,
 # `make asan` and `make tsan`. Direct use after `make`:
 #     bash tests/run-sync-tests.sh
 #
@@ -151,6 +151,58 @@ if [ -z "$SAFE_ONLY" ]; then
     done
 fi
 
+# ---- B2 producer-consumer ----
+# Interleavings vary, so no fixed event order is required. Each run's log is
+# replayed by tests/check-prodcons-log.awk: exactly-once by item ID across the
+# PUT (producer) and TAKE (consumer) lines, FIFO, slots, bounds, work split,
+# counts and checksums.
+check_prodcons() {   # check_prodcons <P> <C> <B> <N>; sets $checked
+    checked=""
+    [ "$status" -eq 0 ] && [ ! -s "$err_file" ] && in_time && ! sanitizer_report || return 1
+    checked=$(awk -v P="$1" -v C="$2" -v B="$3" -v N="$4" \
+                  -f tests/check-prodcons-log.awk "$out_file") || return 1
+    [ "${checked%% *}" = OK ]
+}
+
+# Instructor's required case: buffer size 1, two producers, two consumers.
+# Run three times (interleavings differ). With one slot the buffer is full
+# after every PUT and empty after every TAKE.
+for round in 1 2 3; do
+    run "$MINIOS" sync prodcons -b 1 -p 2 -c 2 -n 100
+    check_prodcons 2 2 1 100 && [ "$checked" = "OK full=100 empty=100 max=1" ]
+    report $? "(prodcons) -b 1 -p 2 -c 2 -n 100, run $round: every ID exactly once in PUT and TAKE logs, FIFO, full/empty alternate [$checked]"
+done
+
+# producers consumers buffer items | what it covers
+prodcons_cases=(
+    "1 1 1 1|smallest run"
+    "1 1 4 50|single producer and consumer"
+    "3 2 2 31|uneven split: 31 items over 3 producers (11/10/10) and 2 consumers (16/15)"
+    "2 5 3 17|more consumers than producers, uneven split"
+    "4 1 8 40|more producers than consumers"
+    "5 5 4 3|more threads than items: some quotas are 0"
+    "2 2 64 10|buffer larger than the item count: never full"
+    "31 31 8 1000|62 threads, the most allowed"
+)
+
+for entry in "${prodcons_cases[@]}"; do
+    read -r p c b n <<< "${entry%%|*}"
+    run "$MINIOS" sync prodcons -p "$p" -c "$c" -b "$b" -n "$n"
+    check_prodcons "$p" "$c" "$b" "$n"
+    ok=$?
+    # A buffer larger than the item count can never be full.
+    if [ "$ok" -eq 0 ] && [ "$b" -gt "$n" ]; then
+        [[ "$checked" == "OK full=0 "* ]]
+        ok=$?
+    fi
+    report $ok "(prodcons) -p $p -c $c -b $b -n $n: ${entry#*|} [$checked]"
+done
+
+# Defaults (2 producers, 2 consumers, buffer 4, 20 items).
+run "$MINIOS" sync prodcons
+check_prodcons 2 2 4 20
+report $? "(prodcons) defaults: -p 2 -c 2 -b 4 -n 20 [$checked]"
+
 # ---- invalid invocations: exit 1, empty stdout, one exact stderr line ----
 # expected stderr | minios arguments ("Usage: *" = any usage line)
 errors=(
@@ -173,6 +225,23 @@ errors=(
     "Usage: *|sync counter -t"
     "Usage: *|sync counter -n"
     "Usage: *|sync counter --mode"
+    # B2 producer-consumer
+    "Invalid producer count (must be 1-61)|sync prodcons -p 0"
+    "Invalid producer count (must be 1-61)|sync prodcons -p 62"
+    "Invalid producer count (must be 1-61)|sync prodcons -p two"
+    "Invalid consumer count (must be 1-61)|sync prodcons -c 0"
+    "Invalid consumer count (must be 1-61)|sync prodcons -c -2"
+    "Invalid buffer size (must be 1-100000)|sync prodcons -b 0"
+    "Invalid buffer size (must be 1-100000)|sync prodcons -b 100001"
+    "Invalid item count (must be 1-100000)|sync prodcons -n 0"
+    "Invalid item count (must be 1-100000)|sync prodcons -n 100001"
+    "Invalid item count (must be 1-100000)|sync prodcons -n 5x"
+    "Too many threads: producers + consumers must not exceed 62|sync prodcons -p 32 -c 31"
+    "Too many threads: producers + consumers must not exceed 62|sync prodcons -p 61 -c 61"
+    "Usage: *|sync prodcons -p"
+    "Usage: *|sync prodcons -b"
+    "Usage: *|sync prodcons -t 4"
+    "Usage: *|sync prodcons extra"
 )
 
 for entry in "${errors[@]}"; do
@@ -186,8 +255,14 @@ done
 # The top-level usage line lists every command, on one line.
 run "$MINIOS"
 check_error "Usage: *" && grep -qF " sched [" "$err_file" &&
-    grep -qF " sync counter [" "$err_file"
+    grep -qF " sync counter|prodcons [options]" "$err_file"
 report $? "(error) no command: one usage line listing sched and sync"
+
+# An unknown sync subcommand lists both subcommands on one line.
+run "$MINIOS" sync bogus
+check_error "Usage: *" && grep -qF " sync counter [" "$err_file" &&
+    grep -qF " sync prodcons [" "$err_file"
+report $? "(error) sync bogus: one usage line listing counter and prodcons"
 
 # pthread_create failure: with 30 MB of address space only a few 8 MB
 # thread stacks fit. The threads already started must be released and
@@ -197,6 +272,13 @@ if [ -z "$SANITIZER" ]; then
     run bash -c 'ulimit -v 30000 && exec "$0" sync counter -t 62 -n 1000' "$MINIOS"
     check_error "counter: could not create thread: *"
     report $? "(error) thread creation failure under ulimit -v 30000"
+
+    # B2: the threads that did start may be blocked on a semaphore waiting
+    # for partners that were never created; they must be released (no
+    # deadlock) and the run must end quickly with one error line.
+    run bash -c 'ulimit -v 30000 && exec "$0" sync prodcons -p 31 -c 31 -b 1 -n 1000' "$MINIOS"
+    check_error "prodcons: could not create thread: *" && [ "$elapsed" -le 5 ]
+    report $? "(error) prodcons thread creation failure: blocked threads released, no deadlock"
 fi
 
 # Time-limit backstop: a build whose budget is 200 ms must stop its workers
@@ -205,6 +287,13 @@ if [ -n "$TIMELIMIT_MINIOS" ]; then
     run "$TIMELIMIT_MINIOS" sync counter -t 62 -n 1612903
     check_error "counter: time limit exceeded (200 ms)" && [ "$elapsed" -le 5 ]
     report $? "(error) time budget used up: workers stop, run reported as error"
+
+    # B2: 62 threads passing 100,000 items through one slot take about 3 s in
+    # the normal build; with a 200 ms budget every thread, including those
+    # blocked in a semaphore wait, must stop and the run end with an error.
+    run "$TIMELIMIT_MINIOS" sync prodcons -p 31 -c 31 -b 1 -n 100000
+    check_error "prodcons: time limit exceeded (200 ms)" && [ "$elapsed" -le 5 ]
+    report $? "(error) prodcons time budget used up: blocked waits end, run reported as error"
 fi
 
 echo "Total: $((pass + fail)), passed: $pass, failed: $fail"

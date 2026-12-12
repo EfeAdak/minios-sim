@@ -26,6 +26,7 @@ make
 ./minios sched [-a fcfs|sjf|srtf|priority|rr] [-q quantum] [-c cs-cost] [--trace | --csv] <input-file>
 ./minios sched --compare [-q quantum] [-c cs-cost] <input-file>
 ./minios sync counter [--mode safe|unsafe] [-t threads] [-n increments]   # provisional, see Module B1
+./minios sync prodcons [-p producers] [-c consumers] [-b buffer-size] [-n items]   # provisional, see Module B2
 ```
 
 The scheduling policy defaults to `fcfs`. The `-q` option (default `4`) is only accepted with `-a rr`.
@@ -56,11 +57,11 @@ Examples:
 | `src/main.c` | Command table: dispatches `minios <command> ...` to its module and prints the top-level usage line |
 | `src/common/` | Course-wide limits (64 threads, 30 s) and shared helpers: integer parsing, monotonic clock, sleep |
 | `src/sched/` | Module A (CPU scheduling); `cli.c` parses the `sched` options |
-| `src/sync/` | Module B (synchronization): `cli.c` parses `sync` options, `counter.c` is B1 |
+| `src/sync/` | Module B (synchronization): `cli.c` parses `sync` options, `counter.c` is B1, `csem.[ch]` is the custom semaphore, `prodcons.c` is B2 |
 | `src/deadlock/` | Module C (Milestone 2, planned) |
 | `tests/` | Test scripts, unit tests, input fixtures and hand-computed expected outputs |
 | `docs/M2_PLAN.md` | Milestone 2 plan: architecture, dependencies, test strategy, open questions |
-| `docs/evidence/` | Recorded runs for the final report (B1 counter runs, TSan race experiment) |
+| `docs/evidence/` | Recorded runs for the final report (B1 counter runs, TSan race experiment, B2 buffer-1 test) |
 
 ## Scheduling Rules
 
@@ -438,6 +439,132 @@ then `pthread_mutex_unlock`.
 - **Mutex errors:** every `pthread_mutex_*` / `pthread_cond_*` return value is checked. A failure in
   a worker stops all workers and is reported as one stderr line.
 
+## Module B2: Producer–Consumer
+
+> **Provisional interface.** As for B1, the syntax below is an interim interface until §5 is
+> published. It lives only in `src/sync/cli.c`. The threaded code (`src/sync/prodcons.c`) and the
+> semaphore (`src/sync/csem.c`) do not depend on it.
+
+```bash
+./minios sync prodcons [-p producers] [-c consumers] [-b buffer-size] [-n items]
+```
+
+| Option | Meaning | Default | Accepted values |
+|--------|---------|---------|-----------------|
+| `-p` | Producer threads | `2` | 1–61, and producers + consumers ≤ 62 |
+| `-c` | Consumer threads | `2` | 1–61, and producers + consumers ≤ 62 |
+| `-b` | Buffer size (slots in the circular buffer) | `4` | 1–100000 |
+| `-n` | Total number of items | `20` | 1–100000 |
+
+Example (real output):
+
+```text
+$ ./minios sync prodcons -p 2 -c 1 -b 2 -n 5
+Producer-consumer: 2 producers, 1 consumer, buffer size 2, 5 items
+Events (buffer order):
+     1 PUT  P1   item=1 slot=0 count=1/2
+     2 PUT  P1   item=2 slot=1 count=2/2
+     3 TAKE C1   item=1 slot=0 count=1/2
+     4 TAKE C1   item=2 slot=1 count=0/2
+     5 PUT  P2   item=4 slot=0 count=1/2
+     6 PUT  P1   item=3 slot=1 count=2/2
+     7 TAKE C1   item=4 slot=0 count=1/2
+     8 TAKE C1   item=3 slot=1 count=0/2
+     9 PUT  P2   item=5 slot=0 count=1/2
+    10 TAKE C1   item=5 slot=0 count=0/2
+Produced: 5 items, checksum 15
+Consumed: 5 items, checksum 15
+Per producer: P1=3 P2=2
+Per consumer: C1=5
+Exactly once: all 5 item IDs (1-5) put once and taken once
+FIFO: every take returned the oldest item in the buffer
+Invariant checks: 10 passed (0 <= count <= 2, count = puts - takes)
+Max buffer fill: 2/2
+Elapsed time: 0.271 ms
+Result: VERIFIED
+```
+
+Each event line has the event number, the operation (`PUT` by producer `Pi`, `TAKE` by consumer `Ci`),
+the item ID, the slot used, and the buffer count after the operation. Item 4 was put before item 3,
+so it was also taken first (FIFO). The buffer was completely full after events 2 and 6, and empty
+after events 4, 8 and 10.
+
+### Design
+
+- **Work split:** items have unique IDs 1..n. Producer *i* creates a contiguous range of
+  ⌊n/p⌋ IDs, and the first n mod p producers get one extra; consumers share the takes the same way.
+  Uneven splits are therefore exact (31 items over 3 producers: 11/10/10). A thread whose share
+  is 0 simply finishes.
+- **Synchronization:** three objects, each with one job:
+  - `empty`, a `csem_t` that starts at the buffer size, counts free slots. A producer waits on it
+    before a put.
+  - `full`, a `csem_t` that starts at 0, counts filled slots. A consumer waits on it before a take.
+  - `buffer_lock`, a separate `pthread_mutex_t`, protects the circular buffer (head, tail, count)
+    and everything recorded with an operation.
+  - A producer does `wait(empty)` → lock → put at `tail` → unlock → `post(full)`.
+    A consumer does `wait(full)` → lock → take from `head` → unlock → `post(empty)`.
+- **Why the mutex is still needed:** with a buffer of one slot, the two semaphores alone already
+  let only one thread at a time touch the buffer. With more slots, several producers (or consumers)
+  can pass their semaphore together. Without the mutex they would then write the same `tail` (or
+  read the same `head`). Removing the mutex as an experiment confirmed this: TSan reported the race
+  for `-b 8 -p 4 -c 4`, and the program's own assertions stopped every run with
+  `count != puts - takes` or `FIFO order violated`.
+- **Event log without data races:** each put/take appends an event to an in-memory log while
+  `buffer_lock` is held. No worker thread writes to stdout. The log order is exactly the order in
+  which the buffer was changed, and the main thread prints it after joining all threads.
+- **Assertions after every operation** (with the mutex held):
+  `0 ≤ count ≤ buffer size`, `count = puts − takes`, `(head + count) mod size = tail`, the item ID
+  is in range, and at most 2·n operations happen. For FIFO, every item carries the sequence number of
+  its put, and the k-th take must return the item of the k-th put. A violation stops the run with an
+  error; it does not call `abort()`, so all threads are still joined and freed.
+- **Final verification** (main thread, after all joins):
+  - produced = consumed = n;
+  - both checksums (sums of the item IDs) equal n(n+1)/2;
+  - **per item ID**, every ID 1..n was put exactly once and taken exactly once, checked with two
+    per-ID tables, not just through the totals;
+  - the buffer is empty.
+  Only then is the result `VERIFIED`; otherwise it is `FAILED`, with `prodcons: verification failed`
+  on stderr and exit status 1.
+- **Shutting down safely:** on any error, including the time limit, the thread that detects it
+  records the message and calls `csem_close` on both semaphores. Every thread blocked in a wait
+  wakes with `ECANCELED` and returns, so all threads can be joined and nothing deadlocks.
+  - Waits use `csem_timedwait` with the run deadline (`SYNC_TIME_LIMIT_MS`, 25 s), so even a thread
+    nobody would wake stops in time.
+  - If `pthread_create` fails part-way, the threads already started (which may be waiting for
+    partners that will never exist) are released the same way.
+- **Limits:** producers + consumers ≤ 62, so with main the program stays at 63 of the 64 allowed
+  threads. The slowest valid case (62 threads, buffer 1, 100,000 items) takes about 3.4 s.
+
+### Custom semaphore `csem_t` (`src/sync/csem.h`)
+
+Built only from a `pthread_mutex_t` and a `pthread_cond_t`; POSIX `sem_t` is not used. It is a
+separate module, so B4 (Sleeping Barber) can reuse it.
+
+| Function | Behaviour |
+|----------|-----------|
+| `csem_init(&s, value)` | Value 0..`CSEM_VALUE_MAX` (`INT_MAX`). The condition variable uses `CLOCK_MONOTONIC`. If initialization fails part-way, nothing is left allocated |
+| `csem_wait(&s)` | Blocks while the value is 0, then decrements it |
+| `csem_timedwait(&s, deadline_ns)` | Same, but returns `ETIMEDOUT` at a monotonic deadline (`util_monotonic_ns`). An available unit is taken even if the deadline has passed |
+| `csem_post(&s)` | Increments and wakes one waiter. Returns `EOVERFLOW` at `CSEM_VALUE_MAX`, leaving the value unchanged |
+| `csem_close(&s)` | Wakes all waiters. Every current and later wait or post returns `ECANCELED` (shutdown path) |
+| `csem_getvalue(&s, &v)` | Reads the value, for assertions and tests |
+| `csem_destroy(&s)` | Returns `EBUSY` while threads are still blocked; otherwise frees the resources. Any later call returns `EINVAL` |
+
+- Every function returns 0 or an error code, like the pthread functions. None of them prints or aborts.
+- The wait loop is `while (value == 0 && !closed)`, not `if`. A spurious wakeup, or another thread
+  taking the unit first, sends the waiter back to sleep instead of letting the value go negative.
+- A magic field detects use of an uninitialized or destroyed semaphore (`EINVAL`).
+
+### Recorded evidence
+
+`docs/evidence/b2-prodcons-buffer1-p2-c2.txt` holds the instructor's required test: buffer size 1,
+two producers, two consumers, 20 items. It contains:
+- the exact command and its complete event log;
+- the sorted item IDs from all `PUT` lines and from all `TAKE` lines (both are exactly 1..20, with no
+  duplicates), which shows exactly-once delivery from the logs alone;
+- the `PUT` and `TAKE` orders side by side (identical: FIFO);
+- the result of the test-suite log checker.
+
 ## Testing
 
 ### Running the tests
@@ -452,9 +579,12 @@ make tsan-race   # controlled experiment: TSan must detect the unsafe counter's 
 - All targets build what they need, so they also work right after `make clean` or a fresh clone.
 - Every test prints `PASS` or `FAIL`, and each suite ends with `Total: N, passed: P, failed: F`.
   If any test fails, the command exits with a non-zero status.
-- `make test` runs three suites: `tests/run-sched-tests.sh` (Module A, 99 tests),
-  `tests/run-sync-tests.sh` (Module B, 32 tests, see [Module B1 tests](#module-b1-tests)) and
-  `tests/test_common.c` (19 checks).
+- `make test` runs four suites:
+  - `tests/run-sched-tests.sh` (Module A, 99 tests);
+  - `tests/run-sync-tests.sh` (Module B, 63 tests, see [Module B1 tests](#module-b1-tests) and
+    [Module B2 tests](#module-b2-tests));
+  - `tests/test_common.c` (19 checks);
+  - `tests/test_csem.c` (semaphore unit test, 23 checks).
 - The Module A suite has 99 tests:
   - 42 hand-verified expected outputs
   - 47 invalid inputs, invocations and safety-limit cases
@@ -468,16 +598,18 @@ make tsan-race   # controlled experiment: TSan must detect the unsafe counter's 
   updating a mutex-protected counter.
 - Every command must also finish within 30 seconds, or the test fails.
 - `make asan` runs the same tests except the `ulimit -v` ones: AddressSanitizer reserves a huge amount
-  of virtual memory and cannot start under `ulimit -v`. It also skips the B1 time-limit test, which
-  needs the separate 200 ms build. So `make asan` reports 98 (Module A), 30 (Module B) and 19 tests.
+  of virtual memory and cannot start under `ulimit -v`. It also skips the B1/B2 time-limit tests,
+  which need the separate 200 ms build. So `make asan` reports 98 (Module A), 59 (Module B), 19 and 23 tests.
 - `make asan` builds separate binaries under `build/` (`build/minios-asan`, `build/test_parser-asan`).
   The normal `./minios` is neither replaced nor rebuilt.
   Any sanitizer report (memory error, leak or undefined behavior) makes the affected test fail.
-- `make asan` also runs the common-helper unit test (`build/test_common-asan`).
-- `make tsan` runs the threaded common-helper test (19 checks) and the Module B suite in safe-only
-  mode (27 tests: every safe counter case and every error case, no unsafe run) against
-  `build/minios-tsan`. Any TSan report makes a test fail. See
-  [ThreadSanitizer on WSL2](#threadsanitizer-on-wsl2).
+- `make asan` also runs the unit tests (`build/test_common-asan`, `build/test_csem-asan`).
+- `make tsan` runs, against `build/minios-tsan`:
+  - the threaded common-helper test (19 checks);
+  - the semaphore unit test (23 checks);
+  - the Module B suite in safe-only mode (56 tests): every safe counter case, every
+    producer–consumer case and every error case, but no unsafe run.
+  Any TSan report makes a test fail. See [ThreadSanitizer on WSL2](#threadsanitizer-on-wsl2).
 - Temporary files go into a private `mktemp -d` directory that is removed when the run ends.
 - `make clean` removes `./minios` and `build/`.
 
@@ -507,7 +639,8 @@ so the tests check exact values only where they are guaranteed.
   count 0, negative, `1e6` or above `INT_MAX`; a product above the cap; an unknown mode; an unknown
   subcommand, option or extra argument; a missing option value. Each must exit 1 with empty stdout and
   exactly one stderr line, compared in full.
-- **Top-level usage:** `./minios` alone prints one line that lists both `sched` and `sync counter`.
+- **Top-level usage:** `./minios` alone prints one line that lists both `sched` and `sync`.
+  `./minios sync bogus` prints one line that lists both `sync counter` and `sync prodcons`.
 - **Thread creation failure:** under `ulimit -v 30000` only a few thread stacks fit.
   The run must fail cleanly with `counter: could not create thread: ...` (normal build only).
 - **Time limit:** `build/minios-timelimit` (budget 200 ms) running 100 million increments must stop
@@ -517,6 +650,60 @@ Checking that the tests catch a real bug: with the mutex calls removed from the 
 8 safe tests failed in the normal build (lost updates), and 6 of the 7 safe tests failed under TSan
 (data race reported).
 The one-thread case cannot lose updates, so it passes either way.
+
+### Module B2 tests
+
+The order of events changes from run to run, so no test requires a fixed event order. Instead, every
+successful run's output is replayed by an independent checker, `tests/check-prodcons-log.awk`, which
+does not trust the program's own summary. It checks:
+- **Exactly once, by item ID:** the `PUT` lines (producer log) contain every ID 1..n exactly once,
+  and so do the `TAKE` lines (consumer log). The two logs therefore hold the same IDs, with no loss
+  and no duplicate.
+- **FIFO:** replaying the log through a queue, every `TAKE` removes the oldest item.
+- **Circular buffer:** `PUT` uses the tail slot and `TAKE` the head slot (mod buffer size).
+- **Bounds:** each count is the previous count ±1 and always within 0..buffer size.
+- **Work split:** each producer put exactly its own ID range and share, and each consumer took
+  exactly its share.
+- **Summary:** the produced/consumed counts, both checksums (= n(n+1)/2), the per-thread lines, the
+  max fill, the invariant count and `Result: VERIFIED` all match the log.
+
+Cases:
+- **Instructor's required test:** `-b 1 -p 2 -c 2 -n 100`, run three times. In addition to the checks
+  above, the buffer must be full after every `PUT` and empty after every `TAKE` (100 each).
+- One producer and one consumer (`-b 4 -n 50`), and the smallest run (`-p 1 -c 1 -b 1 -n 1`).
+- Different counts with uneven splits: 3 producers / 2 consumers / 31 items, 2/5/17, 4/1/40.
+- More threads than items (`-p 5 -c 5 -n 3`): some threads have nothing to do.
+- A buffer larger than the item count (`-b 64 -n 10`): it must never be full.
+- The thread limit: 31 producers + 31 consumers (62 workers).
+- The defaults.
+- **Invalid invocations (16):** counts of 0, negative, too large or non-numeric; buffer and item
+  limits; producers + consumers above 62; a missing value; an unknown option or extra argument.
+- **Thread creation failure** under `ulimit -v 30000` (normal build only): threads that already
+  started and are blocked waiting for partners must be released. The run must end within 5 s with
+  `prodcons: could not create thread: ...`.
+- **Time limit** (`build/minios-timelimit`, 200 ms): 62 threads moving 100,000 items through one
+  slot (about 3 s normally) must stop, including threads blocked in a semaphore wait, with
+  `prodcons: time limit exceeded (200 ms)` within 5 s.
+
+The semaphore has its own unit test, `tests/test_csem.c` (23 checks). It covers invalid
+initialization and use after destroy, counting and blocking, timeouts, overflow, `close` releasing
+blocked waiters, `destroy` refusing while waiters are blocked (`EBUSY`), eight waiters woken by
+eight posts, and a 20,000-round ping-pong between two threads (no lost wakeup). Every blocking step
+has a deadline, so a broken semaphore fails a check instead of hanging the test.
+
+Checking that the tests catch real bugs:
+
+| Injected bug | Detected by |
+|--------------|-------------|
+| No buffer mutex, `-b 8 -p 4 -c 4` | TSan data race in `producer`; in the normal build the program's assertions stopped 5 of 5 runs (`count != puts - takes` or `FIFO order violated`); 8 suite tests failed under TSan |
+| `csem_post` never signals (lost wakeup) | The run ends with `prodcons: time limit exceeded` instead of hanging |
+| Log with one item taken twice | Checker: `item 1 taken twice` |
+| Log with one PUT/TAKE pair removed | Checker: `log has 19 PUT and 19 TAKE lines, expected 20 each` |
+| Log with two TAKEs swapped | Checker: `FIFO: took 2, oldest was 1` |
+
+With a buffer of one slot, removing the mutex causes no race, and TSan correctly reports nothing.
+The two semaphores already let only one thread at a time touch the buffer. The race appears only
+when several slots let several producers in at once.
 
 ### ThreadSanitizer on WSL2
 
@@ -808,7 +995,8 @@ The course guide does not fix these points. Each one is documented in the sectio
   - Stage 1 (architecture and infrastructure) is done: command dispatch, common helpers,
     Makefile module layout, `make tsan`. See `docs/M2_PLAN.md`.
   - B1 (shared counter, safe and unsafe modes) is done, with a provisional command syntax.
-  - B2–B4, Module C and the variant generator are not implemented yet.
+  - B2 (custom semaphore `csem_t`, producer–consumer) is done, with a provisional command syntax.
+  - B3, B4, Module C and the variant generator are not implemented yet.
 - Module D and the capstone: not started.
 
 ## Student Information

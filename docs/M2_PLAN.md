@@ -3,7 +3,8 @@
 Status:
 - **Stage 1 (architecture and infrastructure): done.**
 - **B1 (shared counter): done**, with a *provisional* command syntax.
-- B2–B4, Module C and the variant generator: not implemented yet. The variant generator is
+- **B2 (custom semaphore `csem_t`, producer–consumer): done**, with a *provisional* command syntax.
+- B3, B4, Module C and the variant generator: not implemented yet. The variant generator is
   postponed until the exact algorithm of §8 is available.
 
 The detailed course specification for §5, §6 and §8 is still not available. The requirements
@@ -16,7 +17,7 @@ see [Open questions](#open-questions).
 | Area | Item | Description |
 |------|------|-------------|
 | Module B | B1 | Shared counter, mutex-protected and unsafe modes (**done**) |
-| Module B | B2 | Custom counting semaphore `csem_t` and Producer–Consumer on top of it |
+| Module B | B2 | Custom counting semaphore `csem_t` and Producer–Consumer on top of it (**done**) |
 | Module B | B3 | Dining Philosophers: naive, resource ordering, waiter |
 | Module B | B4 | Sleeping Barber (assigned variant, v = 12) |
 | Module C | Banker | Banker's Algorithm (safety check, resource requests) |
@@ -42,7 +43,7 @@ These points are confirmed and are no longer open questions:
 | Item | Requirement |
 |------|-------------|
 | B1 | Real pthreads; a mutex-protected mode and an unprotected mode with a deliberate data race. Expected count, actual count and elapsed time are reported (implemented) |
-| B2 | `csem_t` is built from a **mutex and a condition variable** |
+| B2 | `csem_t` is built from a **mutex and a condition variable** (implemented). The instructor's required test is buffer size 1, two producers, two consumers, with exactly-once checked by comparing all item IDs in the producer and consumer logs (implemented; evidence in `docs/evidence/b2-prodcons-buffer1-p2-c2.txt`) |
 | B3 | Naive mode needs a **watchdog**: after **2 seconds without progress** it prints the forks each philosopher holds and the fork it is waiting for, then ends with **exit status 2** |
 | B4 | Must use `csem_t`, **seeded sleeps**, **event logs** and **invariant assertions**, and must end with a final **`VERIFIED`** line |
 | Banker | When several processes can proceed, the one with the **smallest process number** is chosen |
@@ -72,11 +73,15 @@ status.
 
 ```text
 minios sync counter [--mode safe|unsafe] [-t threads] [-n increments]
+minios sync prodcons [-p producers] [-c consumers] [-b buffer-size] [-n items]
 ```
 
 - This syntax is a stand-in until §5 defines the official one.
-- Only `src/sync/cli.c` knows the syntax and output layout. The synchronization code
-  (`counter_run()` in `src/sync/counter.c`) takes plain parameters and returns a `CounterResult`.
+- Only `src/sync/cli.c` knows the syntax and output layout. The synchronization code takes plain
+  parameters and returns a result structure: `counter_run()` → `CounterResult`, and
+  `prodcons_run()` → `ProdConsResult` with the event log and the verification data.
+- The top-level usage line shows `sync counter|prodcons [options]`. Each subcommand prints its own
+  full usage line, and an unknown subcommand lists both.
 - Adapting to the official syntax therefore means changing `cli.c` and the expected strings in
   `tests/run-sync-tests.sh`, not the threaded code.
 
@@ -93,11 +98,11 @@ src/
 │   └── util.c                                                       (done)
 ├── sched/              Module A, M1                                 (done; cli.c split out)
 ├── sync/               Module B
-│   ├── sync.h          entry point, usage text, B1 API, time budget  (done)
-│   ├── cli.c           option parsing and output                     (done: counter)
+│   ├── sync.h          entry point, usage texts, B1/B2 API, time budget (done)
+│   ├── cli.c           option parsing and output                     (done: counter, prodcons)
 │   ├── counter.c       B1 shared counter                             (done)
-│   ├── csem.h/csem.c   B2 csem_t (mutex + condition variable)        (planned)
-│   ├── prodcons.c      B2 Producer–Consumer                          (planned)
+│   ├── csem.h/csem.c   csem_t (mutex + condition variable), reused by B4 (done)
+│   ├── prodcons.c      B2 Producer–Consumer                          (done)
 │   ├── watchdog.c      2 s no-progress watchdog for B3 (maybe common) (planned)
 │   ├── philosophers.c  B3 naive / ordered / waiter                   (planned)
 │   └── barber.c        B4 Sleeping Barber                            (planned)
@@ -122,9 +127,9 @@ src/
 | Target | Builds | Runs |
 |--------|--------|------|
 | `make` | `./minios` | — |
-| `make test` | `./minios`, `build/test_parser`, `build/test_common`, `build/minios-timelimit` (200 ms sync budget) | sched suite, sync suite (with the time-limit test), common unit test |
+| `make test` | `./minios`, `build/test_parser`, `build/test_common`, `build/test_csem`, `build/minios-timelimit` (200 ms sync budget) | sched suite, sync suite (with the time-limit tests), common and csem unit tests |
 | `make asan` | ASan/UBSan versions under `build/` | the same suites (without the `ulimit` and time-limit tests) |
-| `make tsan` | `build/minios-tsan`, `build/test_common-tsan` | common unit test and sync suite with `SAFE_ONLY=1`, under TSan |
+| `make tsan` | `build/minios-tsan`, `build/test_common-tsan`, `build/test_csem-tsan` | common and csem unit tests, and the sync suite with `SAFE_ONLY=1`, under TSan |
 | `make tsan-race` | `build/minios-tsan` | `tests/tsan-race-experiment.sh`: TSan **must** report the unsafe counter's race |
 | `make clean` | — | removes `./minios` and `build/` |
 
@@ -159,6 +164,28 @@ The rule: add only what every M2 module needs *regardless of how the specificati
 - If `pthread_create` fails, the gate is aborted, the started threads are joined and every resource
   is released.
 
+### B2 design summary
+
+- **`csem_t`** (`src/sync/csem.[ch]`), built from a mutex and a `CLOCK_MONOTONIC` condition variable:
+  - operations: `csem_init`, `csem_wait`, `csem_timedwait`, `csem_post`, `csem_close`,
+    `csem_getvalue`, `csem_destroy`;
+  - errno-style return codes (`EINVAL`, `EOVERFLOW`, `ETIMEDOUT`, `ECANCELED`, `EBUSY`);
+  - the wait loop is a `while`, so spurious wakeups are handled;
+  - `csem_close` is the shutdown path: it wakes every blocked waiter with `ECANCELED`;
+  - B4 reuses the module unchanged.
+- **Producer–Consumer** (`src/sync/prodcons.c`):
+  - `empty`/`full` semaphores, plus a separate `buffer_lock` for the circular buffer;
+  - item IDs 1..n, split exactly over the producers and consumers, uneven shares included;
+  - events are logged into memory under `buffer_lock` and printed by the main thread, so there is
+    no stdio from workers and the log order is the buffer order;
+  - invariants and FIFO (put sequence number = take index) are asserted after every operation;
+  - per-ID exactly-once tables, counts and checksums are checked after the join.
+- **Stopping:** an error, a thread-creation failure or the time limit closes both semaphores.
+  Blocked threads wake, everyone is joined and everything is freed. Waits are `csem_timedwait`
+  calls with the run deadline.
+- **Test oracle:** `tests/check-prodcons-log.awk` replays the printed log independently of the
+  program (exactly-once by ID, FIFO, slots, counts, work split, summary).
+
 ### Watchdog design notes (B3)
 
 - The watchdog must detect **no progress for 2 seconds** (for example, no philosopher started or
@@ -178,8 +205,8 @@ The rule: add only what every M2 module needs *regardless of how the specificati
 
 ```text
 common (done) ──┬── B1 counter (done)
-                ├── B2 csem_t ──── B2 Producer–Consumer
-                │        └──────── B4 Sleeping Barber (csem_t required)
+                ├── B2 csem_t (done) ── B2 Producer–Consumer (done)
+                │        └──────────── B4 Sleeping Barber (csem_t required)
                 ├── watchdog ───── B3 Dining Philosophers (naive mode: 2 s → exit 2)
                 ├── Module C input parser ── Banker ── Detection / recovery
                 └── Variant generator (postponed: §8 PRNG and draw order unknown)
@@ -187,7 +214,7 @@ common (done) ──┬── B1 counter (done)
                       └── --refs (Module D page references, M3)
 ```
 
-Order: B1 (done) → B2 (`csem_t`, then Producer–Consumer) → B3 (with the watchdog) → B4 → Banker →
+Order: B1 (done) → B2 (done) → B3 (with the watchdog) → B4 → Banker →
 Detection/recovery → Variant generator once §8 is available. Module C does not depend on Module B
 and can move earlier if its specification arrives first.
 
@@ -206,7 +233,11 @@ Per area:
 - **Threaded modules:** interleavings vary between runs, so tests check **invariants**:
   - B1 safe (done): actual = expected for 1, 2, 4, 8, 16, 32 and 62 threads.
   - B1 unsafe (done): the report is well-formed with 0 ≤ actual ≤ expected. Lost updates are not required.
-  - B2: never more items than the buffer capacity, and every produced item consumed exactly once.
+  - B2 (done): the log replay checks exactly-once by ID in the PUT and TAKE logs, FIFO, slots,
+    0 ≤ count ≤ capacity, the work split, counts and checksums. The required buffer-1 / 2 producers /
+    2 consumers case runs three times. Other cases cover 1+1 threads, uneven splits, more threads
+    than items, a buffer that never fills, 62 threads, invalid arguments, thread-creation failure
+    and the time limit.
   - B3 ordered / waiter: every philosopher finishes its meals, no deadlock, finishes in time.
   - B3 naive: when it deadlocks, the watchdog report appears and the exit status is 2.
   - B4: the `VERIFIED` line; served + turned away = customers; waiting customers never exceed the
@@ -214,7 +245,7 @@ Per area:
 - **ThreadSanitizer:** `make tsan` runs safe modes only, and any report fails. Intentionally racy or
   deadlocking modes get separate experiments, like `make tsan-race` for B1.
 - **Evidence:** recorded runs for the final report go to `docs/evidence/`
-  (B1: `b1-counter-runs.txt`, `b1-tsan-race.txt`).
+  (B1: `b1-counter-runs.txt`, `b1-tsan-race.txt`; B2: `b2-prodcons-buffer1-p2-c2.txt`).
 
 ### ThreadSanitizer in this environment
 
@@ -248,9 +279,12 @@ These still need the §5, §6 and §8 specification. None of them is guessed in 
 - Whether the official syntax, output layout or default parameters differ from the provisional ones.
 
 **B2 – `csem_t` and Producer–Consumer**
-- The required `csem_t` API: function names, signatures and initial-value rules. The construction
-  itself is fixed: mutex + condition variable.
-- Buffer size, producer/consumer counts, item counts, and the required event output.
+- Whether §5 prescribes `csem_t` function names or signatures. The current API (`csem_init`,
+  `csem_wait`, `csem_timedwait`, `csem_post`, `csem_close`, `csem_getvalue`, `csem_destroy`) is our
+  own; renaming would be mechanical.
+- The official option names, defaults and event-log format. The current `PUT`/`TAKE` line format is
+  provisional; `tests/check-prodcons-log.awk` would change with it.
+- Whether items are counted in total (current) or per producer.
 
 **B3 – Dining Philosophers**
 - Number of philosophers, meals and think/eat durations.

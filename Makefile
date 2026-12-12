@@ -10,16 +10,18 @@ TARGET = minios
 # and its headers to HDR; every target below picks them up.
 COMMON_SRC = src/common/util.c
 SCHED_SRC = src/sched/cli.c src/sched/parser.c src/sched/simulator.c src/sched/policies.c src/sched/trace.c src/sched/csv.c src/sched/compare.c
-SYNC_SRC = src/sync/cli.c src/sync/counter.c
+SYNC_SRC = src/sync/cli.c src/sync/counter.c src/sync/csem.c src/sync/prodcons.c
 DEADLOCK_SRC =
 
 SRC = src/main.c $(COMMON_SRC) $(SCHED_SRC) $(SYNC_SRC) $(DEADLOCK_SRC)
-HDR = src/common/util.h src/sched/sched.h src/sched/trace.h src/sync/sync.h
+HDR = src/common/util.h src/sched/sched.h src/sched/trace.h src/sync/sync.h src/sync/csem.h
 
 # Test and sanitizer binaries live in build/ so they never replace ./minios.
 BUILD = build
 PARSER_SRC = tests/test_parser.c src/sched/parser.c
 COMMON_TEST_SRC = tests/test_common.c $(COMMON_SRC)
+CSEM_TEST_SRC = tests/test_csem.c src/sync/csem.c $(COMMON_SRC)
+CSEM_TEST_INC = -Isrc/sync -Isrc/common
 SANFLAGS = -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 SAN_ENV = SANITIZER=1 ASAN_OPTIONS=detect_leaks=1:exitcode=86 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1:exitcode=86
 TSANFLAGS = -g -O1 -fsanitize=thread
@@ -44,6 +46,18 @@ $(BUILD)/test_parser: $(PARSER_SRC) $(HDR)
 $(BUILD)/test_common: $(COMMON_TEST_SRC) $(HDR)
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) -Isrc/common $(COMMON_TEST_SRC) -o $@ $(LDLIBS)
+
+$(BUILD)/test_csem: $(CSEM_TEST_SRC) $(HDR)
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(CSEM_TEST_INC) $(CSEM_TEST_SRC) -o $@ $(LDLIBS)
+
+$(BUILD)/test_csem-asan: $(CSEM_TEST_SRC) $(HDR)
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(SANFLAGS) $(CSEM_TEST_INC) $(CSEM_TEST_SRC) -o $@ $(LDLIBS)
+
+$(BUILD)/test_csem-tsan: $(CSEM_TEST_SRC) $(HDR)
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(TSANFLAGS) $(CSEM_TEST_INC) $(CSEM_TEST_SRC) -o $@ $(LDLIBS)
 
 # Same program with a 200 ms sync time budget, to test the time-limit stop.
 $(BUILD)/minios-timelimit: $(SRC) $(HDR)
@@ -70,19 +84,22 @@ $(BUILD)/test_common-tsan: $(COMMON_TEST_SRC) $(HDR)
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(TSANFLAGS) -Isrc/common $(COMMON_TEST_SRC) -o $@ $(LDLIBS)
 
-test: $(TARGET) $(BUILD)/test_parser $(BUILD)/test_common $(BUILD)/minios-timelimit
+test: $(TARGET) $(BUILD)/test_parser $(BUILD)/test_common $(BUILD)/test_csem $(BUILD)/minios-timelimit
 	MINIOS=./$(TARGET) TEST_PARSER=$(BUILD)/test_parser bash tests/run-sched-tests.sh
 	MINIOS=./$(TARGET) TIMELIMIT_MINIOS=$(BUILD)/minios-timelimit bash tests/run-sync-tests.sh
 	$(BUILD)/test_common
+	$(BUILD)/test_csem
 
-asan: $(BUILD)/minios-asan $(BUILD)/test_parser-asan $(BUILD)/test_common-asan
+asan: $(BUILD)/minios-asan $(BUILD)/test_parser-asan $(BUILD)/test_common-asan $(BUILD)/test_csem-asan
 	$(SAN_ENV) MINIOS=$(BUILD)/minios-asan TEST_PARSER=$(BUILD)/test_parser-asan bash tests/run-sched-tests.sh
 	$(SAN_ENV) MINIOS=$(BUILD)/minios-asan bash tests/run-sync-tests.sh
 	$(SAN_ENV) $(BUILD)/test_common-asan
+	$(SAN_ENV) $(BUILD)/test_csem-asan
 
 # ThreadSanitizer, safe (synchronized) modes only: any report fails.
-tsan: $(BUILD)/minios-tsan $(BUILD)/test_common-tsan
+tsan: $(BUILD)/minios-tsan $(BUILD)/test_common-tsan $(BUILD)/test_csem-tsan
 	$(TSAN_RUN) $(BUILD)/test_common-tsan
+	$(TSAN_RUN) $(BUILD)/test_csem-tsan
 	SANITIZER=1 SAFE_ONLY=1 MINIOS=$(BUILD)/minios-tsan $(TSAN_RUN) bash tests/run-sync-tests.sh
 
 # Controlled experiment, separate from the clean suite: TSan must detect
