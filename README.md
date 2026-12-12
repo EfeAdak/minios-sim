@@ -29,6 +29,7 @@ make
 ./minios sync prodcons [-p producers] [-c consumers] [-b buffer-size] [-n items]   # provisional, see Module B2
 ./minios sync philosophers [--mode naive|ordered|waiter] [-n philosophers] [-m meals]   # provisional, see Module B3
 ./minios sync barber [-c customers] [-s chairs] [--seed n] [-w arrival-window-ms] [-t haircut-ms]   # provisional, see Module B4
+./minios deadlock bank <input-file>   # provisional input format, see Module C1
 ```
 
 The scheduling policy defaults to `fcfs`. The `-q` option (default `4`) is only accepted with `-a rr`.
@@ -60,7 +61,7 @@ Examples:
 | `src/common/` | Course-wide limits (64 threads, 30 s) and shared helpers: integer parsing, monotonic clock, sleep, seeded PRNG |
 | `src/sched/` | Module A (CPU scheduling); `cli.c` parses the `sched` options |
 | `src/sync/` | Module B (synchronization): `cli.c` parses `sync` options, `counter.c` is B1, `csem.[ch]` is the custom semaphore, `prodcons.c` is B2, `philosophers.c` is B3, `barber.c` is B4 |
-| `src/deadlock/` | Module C (Milestone 2, planned) |
+| `src/deadlock/` | Module C (deadlock management): `banker.c` is the C1 algorithm, `bank_input.c` the provisional input parser, `cli.c` the `deadlock` command |
 | `tests/` | Test scripts, unit tests, input fixtures and hand-computed expected outputs |
 | `docs/M2_PLAN.md` | Milestone 2 plan: architecture, dependencies, test strategy, open questions |
 | `docs/evidence/` | Recorded runs for the final report (B1 counter runs, TSan race experiment, B2 buffer-1 test, B3 philosophers and B4 barber runs and TSan results) |
@@ -929,6 +930,139 @@ never printed for a failed run.
 The independent checker `tests/check-barber-log.awk` replays the event log and checks all of this
 again. See [Module B4 tests](#module-b4-tests).
 
+## Module C1: Banker's Algorithm
+
+> **Provisional interface.** The command name `deadlock bank` comes from the course guide. The
+> detailed specification §6 (input file format, options, output format and its worked check
+> example) is **not available yet**. So the input format and the output layout below are our own
+> interim choices, used only for local testing; they are not the official format. They live in
+> `src/deadlock/bank_input.c` and `src/deadlock/cli.c`, and the algorithm in
+> `src/deadlock/banker.c` does not depend on them. The §6 worked check is deliberately not
+> reproduced or guessed here.
+
+```bash
+./minios deadlock bank <input-file>
+```
+
+Module C works on **simulated** processes and resources: no threads or processes are created.
+
+### Architecture
+
+| File | Role |
+|------|------|
+| `src/deadlock/banker.h`, `banker.c` | The algorithm. `BankState` holds *n* processes, *m* resource types, Available, Max, Allocation and Need. It provides `bank_init`/`bank_free`, `bank_finalize` (validation and Need), `bank_safety` and `bank_request`. There is no I/O, no file format and no command line, so the Integrated Kernel capstone can reuse it unchanged. |
+| `src/deadlock/bank_input.c` | The parser for the provisional input format. It produces a validated `BankState` plus the list of requests. |
+| `src/deadlock/cli.c` | `deadlock bank`: loads, runs, prints (provisional output). |
+
+- Every function returns an errno-style code and never prints.
+- **Validation** (`bank_finalize`, and line by line in the parser):
+  - every value is a non-negative `int`;
+  - Allocation ≤ Max;
+  - for every resource, Available + total Allocation ≤ `INT_MAX`. The safety check adds
+    allocations to Work, so this guarantees Work can never overflow; a request only moves units
+    between Available and Allocation, so the total stays the same.
+- **Sizes:** at most 100 processes, 20 resource types and 1000 requests (provisional limits). One
+  safety check costs at most *n*² · *m* steps.
+- **Allocation failures** are reported as `out of memory`, and everything allocated is freed on
+  every path.
+
+### Safety check
+
+`bank_safety` never modifies the state. It works on its own copies of Work and Finish:
+1. Work = Available; Finish[i] = false for every process.
+2. Find the **smallest-numbered** unfinished process with Need ≤ Work.
+3. Work += its Allocation; mark it finished and append it to the safe sequence.
+4. Go back to step 2. The search starts again from P0 every time, because Work has grown and a
+   smaller-numbered process may now fit.
+5. When no process qualifies: SAFE if every process finished, otherwise UNSAFE.
+
+Step 4 matters. The textbook's single left-to-right pass continues after the chosen process, and
+it can pick a different order. For the classic textbook state below, the single pass gives
+P1 P3 P4 P2 P0; the course rule (smallest eligible number at every step) gives **P1 P3 P0 P2 P4**.
+
+### Resource requests
+
+Requests are processed in file order. For a request by process *p*:
+1. **Request > Need[p]** for any resource → `DENIED (exceeds need)`.
+2. **Request > Available** for any resource → `DENIED (resources unavailable)`.
+3. Otherwise, allocate tentatively (Available −= Request, Allocation[p] += Request,
+   Need[p] −= Request) and run the safety check:
+   - **safe** → `GRANTED`, and the allocation stays;
+   - **unsafe** → `DENIED (unsafe)`, and the tentative change is rolled back.
+
+Only a granted request changes the state. The rollback is the exact inverse of the tentative
+change, so after every denial Available, Allocation and Need are identical to what they were
+before. The tests compare every value.
+
+A request of all zeros passes checks 1 and 2 and changes nothing, so it is granted exactly when
+the current state is safe.
+
+### Provisional input format
+
+```text
+# comment (anywhere on a line)
+resources 3
+available 3 3 2
+process P0 allocation 0 1 0 max 7 5 3
+process P1 allocation 2 0 0 max 3 2 2
+...
+request P1 1 0 2
+```
+
+- The lines come in this order: `resources`, `available`, one `process` line per process (P0, P1, …
+  in increasing order, without gaps), then any number of `request` lines.
+- A process id may be written `P3` or `3`.
+- Invalid input gives one stderr line and exit status 1, for example
+  `Invalid bank input at line 4: allocation exceeds max (P1, R1)`.
+- A valid input always exits with status 0, whatever the safety and request results are.
+
+### Hand-computed example (`tests/deadlock/bank-classic.txt`)
+
+This is the classic textbook state (5 processes, 3 resource types), **not** the §6 example. Need is
+Max − Allocation:
+
+| Process | Allocation | Max | Need |
+|---------|-----------|-----|------|
+| P0 | 0 1 0 | 7 5 3 | 7 4 3 |
+| P1 | 2 0 0 | 3 2 2 | 1 2 2 |
+| P2 | 3 0 2 | 9 0 2 | 6 0 0 |
+| P3 | 2 1 1 | 2 2 2 | 0 1 1 |
+| P4 | 0 0 2 | 4 3 3 | 4 3 1 |
+
+Initial safety check, with Work = Available = 3 3 2:
+
+| Step | Processes with Need ≤ Work | Chosen (smallest) | Work after |
+|------|----------------------------|-------------------|------------|
+| 1 | P1 (1 2 2), P3 (0 1 1) | P1 | 3 3 2 + 2 0 0 = 5 3 2 |
+| 2 | P3 (0 1 1), P4 (4 3 1) | P3 | 5 3 2 + 2 1 1 = 7 4 3 |
+| 3 | P0 (7 4 3), P2 (6 0 0), P4 | P0 | 7 4 3 + 0 1 0 = 7 5 3 |
+| 4 | P2, P4 | P2 | 7 5 3 + 3 0 2 = 10 5 5 |
+| 5 | P4 | P4 | 10 5 5 + 0 0 2 = 10 5 7 |
+
+Result: SAFE, sequence **P1 P3 P0 P2 P4**. The requests that follow:
+
+| # | Request | Check | Result | Available after |
+|---|---------|-------|--------|-----------------|
+| 1 | P1 1 0 2 | ≤ Need 1 2 2, ≤ Available 3 3 2; tentative Work 2 3 0 → P1 P3 P0 P2 P4 | GRANTED | 2 3 0 |
+| 2 | P4 3 3 0 | ≤ Need 4 3 1; 3 > Available 2 | DENIED (resources unavailable) | 2 3 0 |
+| 3 | P0 0 2 0 | ≤ Need, ≤ Available; tentative Work 2 1 0 fits no Need (P1 needs 0 2 0, P3 needs 0 1 1) | DENIED (unsafe), rolled back | 2 3 0 |
+| 4 | P3 0 2 1 | 2 > Need 1 (R1) | DENIED (exceeds need) | 2 3 0 |
+| 5 | P1 0 2 0 | ≤ Need 0 2 0, ≤ Available 2 3 0; tentative Work 2 1 0 → P1 (Need 0 0 0) → 5 3 2 → P3 → P0 → P2 → P4 | GRANTED | 2 1 0 |
+| 6 | P3 0 1 0 | tentative Work 2 0 0 → P1 → 5 2 2 → P3 (Need 0 0 1) → 7 4 3 → P0 → P2 → P4 | GRANTED | 2 0 0 |
+| 7 | P2 0 0 0 | zero request, current state safe | GRANTED | 2 0 0 |
+
+- Request 5 shows that the denial of request 3 really restored the state. Had the tentative
+  allocation of request 3 stayed, Available would be 2 1 0, and request 5 (0 2 0) would have been
+  *resources unavailable*.
+- Requests 5 and 6 together show that grants accumulate.
+- The full expected output is `tests/expected/bank-classic.txt`; it was written by hand before
+  the program was run. The other hand-computed cases are:
+  - `bank-smallest.txt`: Available 2, Need 3/1/2. P1 and P2 both fit first; after P1 the
+    smallest fitting process is P0, so the sequence is P1 P0 P2, not P1 P2 P0.
+  - `bank-unsafe.txt`: only P2 can finish, so the state is UNSAFE, and zero and non-zero requests
+    are denied as unsafe.
+  - `bank-boundary.txt`: `INT_MAX` values.
+
 ## Testing
 
 ### Running the tests
@@ -943,11 +1077,13 @@ make tsan-race   # controlled experiment: the unsafe counter's data race (plus c
 - All targets build what they need, so they also work right after `make clean` or a fresh clone.
 - Every test prints `PASS` or `FAIL`, and each suite ends with `Total: N, passed: P, failed: F`.
   If any test fails, the command exits with a non-zero status.
-- `make test` runs four suites:
+- `make test` runs five suites:
   - `tests/run-sched-tests.sh` (Module A, 99 tests);
   - `tests/run-sync-tests.sh` (Module B, 117 tests, see [Module B1 tests](#module-b1-tests),
     [Module B2 tests](#module-b2-tests), [Module B3 tests](#module-b3-tests) and
     [Module B4 tests](#module-b4-tests));
+  - `tests/run-deadlock-tests.sh` (Module C, 31 tests including the Banker unit test, see
+    [Module C1 tests](#module-c1-tests));
   - `tests/test_common.c` (23 checks);
   - `tests/test_csem.c` (semaphore unit test, 23 checks).
 - The Module A suite has 99 tests:
@@ -965,7 +1101,10 @@ make tsan-race   # controlled experiment: the unsafe counter's data race (plus c
 - Every command must also finish within 30 seconds, or the test fails.
 - `make asan` runs the same tests except the `ulimit -v` ones: AddressSanitizer reserves a huge amount
   of virtual memory and cannot start under `ulimit -v`. It also skips the B1/B2 time-limit tests,
-  which need the separate 200 ms build. So `make asan` reports 98 (Module A), 107 (Module B), 23 and 23 tests.
+  which need the separate 200 ms build. So `make asan` reports 98 (Module A), 107 (Module B),
+  30 (Module C), 23 and 23 tests.
+- `make tsan` covers the threaded code only. Module C creates no threads, so it is checked by
+  `make test` and `make asan`.
 - `make asan` builds separate binaries under `build/` (`build/minios-asan`, `build/test_parser-asan`).
   The normal `./minios` is neither replaced nor rebuilt.
   Any sanitizer report (memory error, leak or undefined behavior) makes the affected test fail.
@@ -1180,6 +1319,55 @@ Checking that the tests catch real bugs:
 | The barber serves the newest waiting customer (LIFO) | Program invariant, 3 of 3 runs: `waiting customers not served in FIFO order` |
 | A `WAKE` line removed from the log | Checker: `barber calls C9 while asleep (no WAKE)` |
 | The last line changed to `FAILED` | Checker: `last line is not VERIFIED` |
+
+### Module C1 tests
+
+`tests/run-deadlock-tests.sh` (`bash tests/run-deadlock-tests.sh` after `make`). The Banker's
+algorithm is deterministic, so its outputs are compared byte for byte with expected files. Every
+expected file was **computed by hand before the program was run**; none was produced by
+the program.
+
+| Expected file | What it covers |
+|---------------|----------------|
+| `bank-classic.txt` | A safe initial state, plus seven requests: granted; resources unavailable; unsafe (rolled back); exceeds need; a request that is granted only because the unsafe one was rolled back; accumulated grants; a zero request |
+| `bank-smallest.txt` | Smallest eligible process at every step (P1 P0 P2, not the single-pass P1 P2 P0) |
+| `bank-unsafe.txt` | An unsafe initial state; zero and non-zero requests denied as unsafe; unavailable |
+| `bank-boundary.txt` | `INT_MAX` values: totals of exactly `INT_MAX`, Work reaching `INT_MAX`, a request of `INT_MAX` units |
+
+Further cases:
+- **Invalid input files (16 in `tests/invalid/bank-*.txt`):**
+  - Allocation > Max; a negative value; a value above `INT_MAX`; `3x`;
+  - Available + Allocation above `INT_MAX`;
+  - a wrong number of values;
+  - missing `resources`/`available`/`process` lines; `resources 0`;
+  - processes out of order; a request for an unknown process;
+  - lines in the wrong order; an unknown keyword.
+
+  Each must give exactly one stderr line with the line number, empty stdout and exit status 1.
+- **CLI errors:** a missing file, a directory, and missing, extra or unknown arguments.
+- **Generated inputs:**
+  - 101 processes (rejected);
+  - the largest state, 100 processes × 20 resources with 100 zero requests (must succeed);
+  - a 16 MB line under `ulimit -v 8000` (normal build only), which must give `out of memory`.
+- **Unit test `tests/test_banker.c` (24 checks)**, which calls the algorithm directly without the
+  parser:
+  - size limits (including `INT_MAX × INT_MAX`); Need computation;
+  - Allocation > Max, a negative value and the `INT_MAX` total overflow;
+  - the safety sequence and the Work after every step; the state left unchanged by the check;
+  - the smallest-index rule; an unsafe state;
+  - every request outcome, with the state compared value by value after each denial;
+  - "exceeds need" taking priority over "unavailable"; the rollback-dependent grant;
+    accumulated grants;
+  - zero requests on safe and unsafe states; invalid process numbers and negative requests;
+  - `INT_MAX` boundaries.
+
+Checking that the tests catch real bugs:
+
+| Injected bug | Detected by |
+|--------------|-------------|
+| Textbook single pass (continue after the chosen process) instead of the smallest number at every step | `bank-classic`, `bank-smallest` and 3 unit checks fail |
+| No rollback after an unsafe tentative allocation | `bank-classic`, `bank-unsafe` and 5 unit checks fail |
+| Availability checked before need | `bank-classic` and 2 unit checks fail |
 
 ### ThreadSanitizer on WSL2
 
@@ -1478,7 +1666,8 @@ The course guide does not fix these points. Each one is documented in the sectio
   - B3 (dining philosophers: naive with watchdog, ordered, waiter) is done, with a provisional
     command syntax.
   - B4 (sleeping barber, personal variant) is done, with a provisional command syntax.
-  - Module C and the variant generator are not implemented yet.
+  - C1 (Banker's algorithm) is done, with a provisional input and output format.
+  - C2 (deadlock detection and recovery) and the variant generator are not implemented yet.
 - Module D and the capstone: not started.
 
 ## Student Information

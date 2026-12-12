@@ -1,0 +1,2 @@
+resources 2
+available 3x 2

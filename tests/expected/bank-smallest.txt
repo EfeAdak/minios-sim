@@ -1,0 +1,14 @@
+Banker's algorithm (provisional input format): 3 processes, 1 resource type
+Initial state:
+  Available: [2]
+  P0: allocation [1]  max [4]  need [3]
+  P1: allocation [1]  max [2]  need [1]
+  P2: allocation [1]  max [3]  need [2]
+Safety check: work [2] -> P1 [3] -> P0 [4] -> P2 [5]
+Initial state: SAFE, safe sequence P1 P0 P2
+Final state:
+  Available: [2]
+  P0: allocation [1]  max [4]  need [3]
+  P1: allocation [1]  max [2]  need [1]
+  P2: allocation [1]  max [3]  need [2]
+Requests: 0 (granted 0, exceeds need 0, unavailable 0, unsafe 0)

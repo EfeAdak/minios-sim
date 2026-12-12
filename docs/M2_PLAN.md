@@ -7,7 +7,8 @@ Status:
 - **B3 (dining philosophers: naive with watchdog, ordered, waiter): done**, with a *provisional*
   command syntax.
 - **B4 (sleeping barber, personal variant v = 12): done**, with a *provisional* command syntax.
-- Module C and the variant generator: not implemented yet. The variant generator is
+- **C1 (Banker's algorithm): done**, with a *provisional* input and output format (§6 missing).
+- C2 (detection and recovery) and the variant generator: not implemented yet. The variant generator is
   postponed until the exact algorithm of §8 is available.
 
 The detailed course specification for §5, §6 and §8 is still not available. The requirements
@@ -23,7 +24,7 @@ see [Open questions](#open-questions).
 | Module B | B2 | Custom counting semaphore `csem_t` and Producer–Consumer on top of it (**done**) |
 | Module B | B3 | Dining Philosophers: naive, resource ordering, waiter (**done**) |
 | Module B | B4 | Sleeping Barber (assigned variant, v = 12) (**done**) |
-| Module C | Banker | Banker's Algorithm (safety check, resource requests) |
+| Module C | Banker | Banker's Algorithm (safety check, resource requests) (**done**) |
 | Module C | Detection | Deadlock detection and recovery |
 | Variant  | Generator | `variant STUDENT_NO`, `variant STUDENT_NO --workload`, `variant STUDENT_NO --refs` (postponed) |
 
@@ -49,7 +50,7 @@ These points are confirmed and are no longer open questions:
 | B2 | `csem_t` is built from a **mutex and a condition variable** (implemented). The instructor's required test is buffer size 1, two producers, two consumers, with exactly-once checked by comparing all item IDs in the producer and consumer logs (implemented; evidence in `docs/evidence/b2-prodcons-buffer1-p2-c2.txt`) |
 | B3 | Naive mode needs a **watchdog**: after **2 seconds without progress** it prints the forks each philosopher holds and the fork it is waiting for, then ends with **exit status 2** (implemented; evidence in `docs/evidence/b3-philosophers-runs.txt`) |
 | B4 | Must use `csem_t`, **seeded sleeps**, **event logs** and **invariant assertions**, and must end with a final **`VERIFIED`** line (implemented; evidence in `docs/evidence/b4-barber-runs.txt`) |
-| Banker | When several processes can proceed, the one with the **smallest process number** is chosen |
+| Banker | Command `./minios deadlock bank`. Compute Available and Need, check the initial state (safe sequence or UNSAFE), at **every step choose the smallest eligible process number**, process requests in file order with four outcomes (granted, exceeds need, resources unavailable, unsafe); only granted requests change the state (implemented) |
 | Detection | Recovery picks the process holding the **fewest resource units**. On a tie, the **higher PID** is chosen |
 | Variant | `v = student_number % 36`. Our variant is v = 12: HRRN (extra scheduling policy), Sleeping Barber, Buddy System, Clock. The generator's **PRNG algorithm and draw order are not known yet** |
 
@@ -66,11 +67,24 @@ status.
 |---------|-------------|------------|
 | `sched` | `sched_command()` in `src/sched/cli.c` (moved unchanged from the old `main()`) | `SCHED_USAGE` in `src/sched/sched.h` |
 | `sync`  | `sync_command()` in `src/sync/cli.c` | `SYNC_USAGE` in `src/sync/sync.h` |
+| `deadlock` | `deadlock_command()` in `src/deadlock/cli.c` | `DEADLOCK_USAGE` in `src/deadlock/deadlock.h` |
 
 - With a missing or unknown command, `main()` prints **one** usage line built from every row,
   separated by ` | `. The `sched` command's own messages and outputs are unchanged.
 - Adding a module command takes three steps: declare `xxx_command()` and `XXX_USAGE` in the
   module header, add one row to `commands`, and add the sources to the module's Makefile variable.
+
+### Provisional `deadlock` syntax and format
+
+```text
+minios deadlock bank <input-file>
+```
+
+- The command name is from the course guide. The input format (`resources`, `available`,
+  `process <id> allocation … max …`, `request <id> …`) and the output layout are provisional and
+  live only in `bank_input.c` and `cli.c`.
+- The algorithm (`banker.c`) takes a `BankState` and has no I/O, so §6's real format only needs a
+  new parser and printer.
 
 ### Provisional `sync` syntax
 
@@ -85,8 +99,8 @@ minios sync barber [-c customers] [-s chairs] [--seed n] [-w arrival-window-ms] 
 - Only `src/sync/cli.c` knows the syntax and output layout. The synchronization code takes plain
   parameters and returns a result structure: `counter_run()` → `CounterResult`, and
   `prodcons_run()` → `ProdConsResult` with the event log and the verification data.
-- The top-level usage line shows `sync counter|prodcons [options]`. Each subcommand prints its own
-  full usage line, and an unknown subcommand lists both.
+- The top-level usage line shows `sync counter|prodcons|philosophers|barber [options]`. Each
+  subcommand prints its own full usage line, and an unknown subcommand lists all of them.
 - Adapting to the official syntax therefore means changing `cli.c` and the expected strings in
   `tests/run-sync-tests.sh`, not the threaded code.
 
@@ -111,11 +125,11 @@ src/
 │   ├── philosophers.c  B3 naive / ordered / waiter + watchdog thread (done)
 │   └── barber.c        B4 Sleeping Barber                            (done)
 ├── deadlock/           Module C
-│   ├── deadlock.h      entry point(s), matrices / state type         (planned)
-│   ├── cli.c           option parsing                                (planned)
-│   ├── input.c         system-state file parser                      (planned)
-│   ├── banker.c        safety algorithm and request handling         (planned)
-│   └── detect.c        detection and recovery                        (planned)
+│   ├── deadlock.h      entry point, usage, provisional input API     (done)
+│   ├── cli.c           `deadlock bank` command and output            (done)
+│   ├── bank_input.c    provisional Banker input parser               (done)
+│   ├── banker.h/.c     state, safety check, requests (no I/O)        (done)
+│   └── detect.c        C2 detection and recovery                     (planned)
 └── variant/
     └── variant.c       personal variant generator                    (postponed)
 ```
@@ -124,16 +138,16 @@ src/
 
 ### Makefile
 
-- Sources are grouped per module: `COMMON_SRC`, `SCHED_SRC`, `SYNC_SRC`, and `DEADLOCK_SRC` (empty).
+- Sources are grouped per module: `COMMON_SRC`, `SCHED_SRC`, `SYNC_SRC`, `DEADLOCK_SRC`.
   `SRC` and every target are derived from these variables.
 - `LDLIBS` is empty. `-lm` is added only when a module first uses libm.
 
 | Target | Builds | Runs |
 |--------|--------|------|
 | `make` | `./minios` | — |
-| `make test` | `./minios`, `build/test_parser`, `build/test_common`, `build/test_csem`, `build/minios-timelimit` (200 ms sync budget) | sched suite, sync suite (with the time-limit tests), common and csem unit tests |
+| `make test` | `./minios`, `build/test_parser`, `build/test_common`, `build/test_csem`, `build/test_banker`, `build/minios-timelimit` (200 ms sync budget) | sched, sync (with the time-limit tests) and deadlock suites (with the Banker unit test), common and csem unit tests |
 | `make asan` | ASan/UBSan versions under `build/` | the same suites (without the `ulimit` and time-limit tests) |
-| `make tsan` | `build/minios-tsan`, `build/test_common-tsan`, `build/test_csem-tsan` | common and csem unit tests, and the sync suite with `SAFE_ONLY=1`, under TSan |
+| `make tsan` | `build/minios-tsan`, `build/test_common-tsan`, `build/test_csem-tsan` | common and csem unit tests, and the sync suite with `SAFE_ONLY=1`, under TSan (Module C has no threads) |
 | `make tsan-race` | `build/minios-tsan` | `tests/tsan-race-experiment.sh`: TSan **must** report the unsafe counter's race; ordered and waiter philosophers must be clean (shown for contrast) |
 | `make clean` | — | removes `./minios` and `build/` |
 
@@ -248,6 +262,24 @@ The rule: add only what every M2 module needs *regardless of how the specificati
   service, one haircut per served customer) plus a final outcome check; the last line is
   `VERIFIED` only if everything holds.
 
+### C1 design summary
+
+- **`BankState`:** *n* processes, *m* resource types, Available, Max, Allocation and Need
+  (row-major), with `bank_init`/`bank_free`.
+- **`bank_finalize`** validates the state: non-negative values, Allocation ≤ Max, and
+  Available + total Allocation ≤ `INT_MAX` per resource, so Work can never overflow. It then
+  computes Need.
+- **`bank_safety`** never modifies the state. Work = Available; at every step it picks the
+  smallest-numbered unfinished process with Need ≤ Work, rescanning from P0. It returns
+  SAFE/UNSAFE, the sequence and the Work after each step.
+- **`bank_request`** checks Request ≤ Need (exceeds need), then Request ≤ Available (unavailable).
+  It then allocates tentatively and runs the safety check: safe means granted; unsafe means an
+  exact rollback, so Available, Allocation and Need are unchanged.
+- **Limits (provisional):** 100 processes, 20 resource types, 1000 requests.
+- **Tests:** hand-computed expected outputs, written before running the program, plus a unit
+  test of the algorithm alone. The §6 worked check is not guessed; the personal request
+  prediction is to be done by hand once §6 is available.
+
 ## Development order
 
 ```text
@@ -261,7 +293,7 @@ common (done) ──┬── B1 counter (done)
                       └── --refs (Module D page references, M3)
 ```
 
-Order: B1 (done) → B2 (done) → B3 (done) → B4 (done) → Banker →
+Order: B1 (done) → B2 (done) → B3 (done) → B4 (done) → Banker (done) →
 Detection/recovery → Variant generator once §8 is available. Module C does not depend on Module B
 and can move earlier if its specification arrives first.
 
@@ -365,8 +397,11 @@ These still need the §5, §6 and §8 specification. None of them is guessed in 
   reused customer threads.
 
 **Module C – Banker / Detection**
-- Input file format (Available, Max, Allocation, Request) and validation rules.
-- Request handling semantics and output format.
+- The §6 input file format, CLI options and output format. Ours are provisional.
+- The §6 worked check example, and the personal Banker request prediction for the final report,
+  which is to be made by hand before running the program once §6 is available.
+- Whether §6 numbers processes from 0 (ours: P0…) and how it wants UNSAFE and denied requests worded.
+- Whether the official size limits differ from ours (100 processes, 20 resource types).
 - Whether recovery repeats detection after each victim until no deadlock remains, and whether a
   victim's resources are released in full. The victim rule itself is fixed: fewest units held,
   ties to the higher PID.

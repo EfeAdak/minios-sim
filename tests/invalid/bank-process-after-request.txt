@@ -1,0 +1,5 @@
+resources 1
+available 1
+process P0 allocation 0 max 1
+request P0 1
+process P1 allocation 0 max 1

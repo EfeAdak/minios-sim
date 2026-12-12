@@ -1,0 +1,3 @@
+resources 1
+available 2147483647
+process P0 allocation 1 max 1

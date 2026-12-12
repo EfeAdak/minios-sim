@@ -1,0 +1,6 @@
+# INT_MAX values: available + allocation of every resource is exactly
+# 2147483647, so the safety check's Work never overflows.
+resources 2
+available 2147483647 0
+process P0 allocation 0 2147483647 max 2147483647 2147483647
+request P0 2147483647 0

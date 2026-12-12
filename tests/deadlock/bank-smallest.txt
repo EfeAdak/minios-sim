@@ -1,0 +1,7 @@
+# Several processes can finish first; the smallest number must be chosen at
+# EVERY step (a single left-to-right pass would give P1 P2 P0).
+resources 1
+available 2
+process P0 allocation 1 max 4
+process P1 allocation 1 max 2
+process P2 allocation 1 max 3

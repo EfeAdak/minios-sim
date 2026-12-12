@@ -7,6 +7,7 @@
 
 #include "sched/sched.h"
 #include "sync/sync.h"
+#include "deadlock/deadlock.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -21,6 +22,7 @@ typedef struct {
 static const Command commands[] = {
     { "sched", SCHED_USAGE, sched_command },
     { "sync", SYNC_USAGE, sync_command },
+    { "deadlock", DEADLOCK_USAGE, deadlock_command },
 };
 
 #define COMMAND_COUNT (sizeof commands / sizeof commands[0])

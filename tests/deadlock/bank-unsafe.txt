@@ -1,0 +1,10 @@
+# Initially unsafe: P2 can finish, then P0 and P1 both need one unit of R1
+# that nobody can release. Requests on an unsafe state are denied.
+resources 2
+available 1 0
+process P0 allocation 1 0 max 2 1
+process P1 allocation 0 1 max 1 2
+process P2 allocation 1 0 max 1 0
+request P0 0 0       # zero request on an unsafe state: unsafe
+request P0 1 0       # still unsafe
+request P1 0 1       # resources unavailable (no R1 available)
