@@ -48,6 +48,17 @@ Examples:
 ./minios sched --compare -q 2 -c 1 tests/sched-srtf.txt
 ```
 
+## Source Layout
+
+| Path | Contents |
+|------|----------|
+| `src/main.c` | Command table: dispatches `minios <command> ...` to its module and prints the top-level usage line |
+| `src/common/` | Course-wide limits (64 threads, 30 s) and shared helpers: integer parsing, monotonic clock, sleep |
+| `src/sched/` | Module A (CPU scheduling); `cli.c` parses the `sched` options |
+| `src/sync/`, `src/deadlock/` | Modules B and C (Milestone 2, planned) |
+| `tests/` | Test scripts, unit tests, input fixtures and hand-computed expected outputs |
+| `docs/M2_PLAN.md` | Milestone 2 plan: architecture, dependencies, test strategy, open questions |
+
 ## Scheduling Rules
 
 Time advances in integer ticks. On every tick boundary the simulator follows the course order:
@@ -301,11 +312,12 @@ For example, `P1 0 3 2 2 1` arrives at time 0 with priority 3 and runs CPU 2, I/
 ### Running the tests
 
 ```bash
-make test    # build ./minios and the parser test, then run every test
+make test    # build ./minios and the unit tests, then run every test
 make asan    # same tests with AddressSanitizer + UndefinedBehaviorSanitizer
+make tsan    # threaded tests with ThreadSanitizer
 ```
 
-- Both targets build what they need, so they also work right after `make clean` or a fresh clone.
+- All targets build what they need, so they also work right after `make clean` or a fresh clone.
 - Every test prints `PASS` or `FAIL`, and the run ends with `Total: N, passed: P, failed: F`.
   If any test fails, the command exits with a non-zero status.
 - `make test` runs 99 tests:
@@ -316,12 +328,22 @@ make asan    # same tests with AddressSanitizer + UndefinedBehaviorSanitizer
   - 2 output write errors (stdout redirected to `/dev/full`)
   - 4 large generated workloads (2,000 processes) that must succeed
   - the parser test (`tests/test_parser.c`, expected output `tests/expected/parser-sched-io.txt`)
+- After those, `make test` runs the common-helper unit test (`tests/test_common.c`, 19 checks).
+  It covers integer parsing, the monotonic clock and sleep, and 62 worker threads (the most allowed
+  next to main and a watchdog) updating a mutex-protected counter.
 - Every command must also finish within 30 seconds, or the test fails.
 - `make asan` runs the same tests except the `ulimit -v` one: AddressSanitizer reserves a huge amount
   of virtual memory and cannot start under `ulimit -v`. So `make asan` reports 98 tests.
 - `make asan` builds separate binaries under `build/` (`build/minios-asan`, `build/test_parser-asan`).
   The normal `./minios` is neither replaced nor rebuilt.
   Any sanitizer report (memory error, leak or undefined behavior) makes the affected test fail.
+- `make asan` also runs the common-helper unit test (`build/test_common-asan`).
+- `make tsan` runs the threaded common-helper test under ThreadSanitizer (`build/test_common-tsan`).
+  It also builds `build/minios-tsan`, so the whole program is checked to compile with `-fsanitize=thread`.
+  On WSL2, GCC 13's TSan runtime cannot start under the kernel's high-entropy ASLR
+  (`FATAL: ThreadSanitizer: unexpected memory mapping`). The target therefore launches the test
+  with `setarch -R`, which disables ASLR for that process only and changes no system setting.
+  See `docs/M2_PLAN.md` for details.
 - Temporary files go into a private `mktemp -d` directory that is removed when the run ends.
 - `make clean` removes `./minios` and `build/`.
 
@@ -443,9 +465,10 @@ Tick  PID      From        To          Event
   12  P1       RUNNING     TERMINATED  terminate
 ```
 
-### Error test: output write failure (`src/main.c`)
+### Error test: output write failure (`src/sched/cli.c`)
 
-Purpose: `src/main.c` flushes stdout at the end and checks `ferror(stdout)`. If the results could not
+Purpose: the `sched` command (`src/sched/cli.c`, part of `src/main.c` until Milestone 2) flushes
+stdout at the end and checks `ferror(stdout)`. If the results could not
 be written (for example on a full disk), it must report an error instead of exiting with status 0
 and silently losing the output. Linux provides `/dev/full`, where every write fails with `ENOSPC`.
 
@@ -547,7 +570,7 @@ The covered cases are:
   - 1,000,001 CPU bursts.
 - **Allocation failure** under `ulimit -v` (normal build only).
 - **Output write failure:** stdout redirected to `/dev/full`, short and long output. Here stderr must be
-  exactly `Error writing output` (see [Error test: output write failure](#error-test-output-write-failure-srcmainc)).
+  exactly `Error writing output` (see [Error test: output write failure](#error-test-output-write-failure-srcschedclic)).
 - **Invalid input files** in `tests/invalid/`:
 
 | Fixture                | Problem                                               |
@@ -592,7 +615,11 @@ The course guide does not fix these points. Each one is documented in the sectio
   - Gantt chart, per-process metrics and averages.
   - `--trace`, `--csv` and `--compare`.
   - `make test` / `make asan` with 99 automated tests.
-- Modules B–D and the capstone: not started.
+- Milestone 2 (Modules B and C, personal variant generator): **in progress**.
+  - Stage 1 (architecture and infrastructure) is done: command dispatch, common helpers,
+    Makefile module layout, `make tsan`. See `docs/M2_PLAN.md`.
+  - No Module B/C feature is implemented yet.
+- Module D and the capstone: not started.
 
 ## Student Information
 

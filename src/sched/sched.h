@@ -6,6 +6,15 @@
 
 #define PID_SIZE 32
 
+// `minios sched` entry point (src/sched/cli.c). Receives main()'s argc and
+// argv unchanged (argv[1] is "sched") and returns the exit status.
+int sched_command(int argc, char *argv[]);
+
+// Usage text after the program name; shared by the sched error message and
+// the top-level usage line in main.c.
+#define SCHED_USAGE \
+    "sched [-a fcfs|sjf|srtf|priority|rr | --compare] [-q quantum] [-c cs-cost] [--trace | --csv] <input-file>"
+
 typedef enum {
     STATE_NEW,
     STATE_READY,

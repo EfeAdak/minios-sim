@@ -219,7 +219,7 @@ if [ -z "$SANITIZER" ]; then
     report $? "(error) allocation failure under ulimit -v 8000"
 fi
 
-# Output write errors (src/main.c, final fflush/ferror check). stdout goes to
+# Output write errors (src/sched/cli.c, final fflush/ferror check). stdout goes to
 # /dev/full, where every write fails with ENOSPC, so the results are lost and
 # minios must not report success. Expected: exit status 1, nothing on the
 # captured stdout, and stderr exactly "Error writing output" (one line).

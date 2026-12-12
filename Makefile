@@ -1,42 +1,83 @@
 
 CC = gcc
 CFLAGS = -std=c11 -Wall -Wextra -pthread
+# Allowed libraries: C standard library, pthread (-pthread above) and libm.
+# Add -lm here when a module first needs it.
+LDLIBS =
 TARGET = minios
-SRC = src/main.c src/sched/parser.c src/sched/simulator.c src/sched/policies.c src/sched/trace.c src/sched/csv.c src/sched/compare.c
-HDR = src/sched/sched.h src/sched/trace.h
+
+# Sources per module. A new module adds its .c files to its own variable
+# and its headers to HDR; every target below picks them up.
+COMMON_SRC = src/common/util.c
+SCHED_SRC = src/sched/cli.c src/sched/parser.c src/sched/simulator.c src/sched/policies.c src/sched/trace.c src/sched/csv.c src/sched/compare.c
+SYNC_SRC =
+DEADLOCK_SRC =
+
+SRC = src/main.c $(COMMON_SRC) $(SCHED_SRC) $(SYNC_SRC) $(DEADLOCK_SRC)
+HDR = src/common/util.h src/sched/sched.h src/sched/trace.h
 
 # Test and sanitizer binaries live in build/ so they never replace ./minios.
 BUILD = build
 PARSER_SRC = tests/test_parser.c src/sched/parser.c
+COMMON_TEST_SRC = tests/test_common.c $(COMMON_SRC)
 SANFLAGS = -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 SAN_ENV = SANITIZER=1 ASAN_OPTIONS=detect_leaks=1:exitcode=86 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1:exitcode=86
+TSANFLAGS = -g -O1 -fsanitize=thread
+# GCC 13's ThreadSanitizer runtime fails to start under the high-entropy
+# ASLR of the WSL2 6.x kernel ("FATAL: ThreadSanitizer: unexpected memory
+# mapping"). `setarch -R` turns ASLR off for the test process only; no
+# system setting is changed.
+TSAN_RUN = TSAN_OPTIONS=halt_on_error=1:exitcode=66 setarch $$(uname -m) -R
 
 all: $(TARGET)
 
 $(TARGET): $(SRC) $(HDR)
-	$(CC) $(CFLAGS) $(SRC) -o $(TARGET)
+	$(CC) $(CFLAGS) $(SRC) -o $(TARGET) $(LDLIBS)
 
 $(BUILD)/test_parser: $(PARSER_SRC) $(HDR)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) -Isrc/sched $(PARSER_SRC) -o $@
+	$(CC) $(CFLAGS) -Isrc/sched $(PARSER_SRC) -o $@ $(LDLIBS)
+
+$(BUILD)/test_common: $(COMMON_TEST_SRC) $(HDR)
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) -Isrc/common $(COMMON_TEST_SRC) -o $@ $(LDLIBS)
 
 $(BUILD)/minios-asan: $(SRC) $(HDR)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(SANFLAGS) $(SRC) -o $@
+	$(CC) $(CFLAGS) $(SANFLAGS) $(SRC) -o $@ $(LDLIBS)
 
 $(BUILD)/test_parser-asan: $(PARSER_SRC) $(HDR)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(SANFLAGS) -Isrc/sched $(PARSER_SRC) -o $@
+	$(CC) $(CFLAGS) $(SANFLAGS) -Isrc/sched $(PARSER_SRC) -o $@ $(LDLIBS)
 
-test: $(TARGET) $(BUILD)/test_parser
+$(BUILD)/test_common-asan: $(COMMON_TEST_SRC) $(HDR)
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(SANFLAGS) -Isrc/common $(COMMON_TEST_SRC) -o $@ $(LDLIBS)
+
+$(BUILD)/minios-tsan: $(SRC) $(HDR)
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(TSANFLAGS) $(SRC) -o $@ $(LDLIBS)
+
+$(BUILD)/test_common-tsan: $(COMMON_TEST_SRC) $(HDR)
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(TSANFLAGS) -Isrc/common $(COMMON_TEST_SRC) -o $@ $(LDLIBS)
+
+test: $(TARGET) $(BUILD)/test_parser $(BUILD)/test_common
 	MINIOS=./$(TARGET) TEST_PARSER=$(BUILD)/test_parser bash tests/run-sched-tests.sh
+	$(BUILD)/test_common
 
-asan: $(BUILD)/minios-asan $(BUILD)/test_parser-asan
+asan: $(BUILD)/minios-asan $(BUILD)/test_parser-asan $(BUILD)/test_common-asan
 	$(SAN_ENV) MINIOS=$(BUILD)/minios-asan TEST_PARSER=$(BUILD)/test_parser-asan bash tests/run-sched-tests.sh
+	$(SAN_ENV) $(BUILD)/test_common-asan
+
+# Threaded code must pass ThreadSanitizer. Until the sync modules exist this
+# runs the threaded common test; build/minios-tsan is built so the whole
+# program is known to compile cleanly with -fsanitize=thread.
+tsan: $(BUILD)/minios-tsan $(BUILD)/test_common-tsan
+	$(TSAN_RUN) $(BUILD)/test_common-tsan
 
 clean:
 	rm -f $(TARGET)
 	rm -rf $(BUILD)
 
-.PHONY: all test asan clean
-
+.PHONY: all test asan tsan clean
