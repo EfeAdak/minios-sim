@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Module B tests (B1 shared counter, B2 producer-consumer). Started by `make test`,
+# Module B tests (B1 shared counter, B2 producer-consumer, B3 dining
+# philosophers). Started by `make test`,
 # `make asan` and `make tsan`. Direct use after `make`:
 #     bash tests/run-sync-tests.sh
 #
@@ -203,6 +204,66 @@ run "$MINIOS" sync prodcons
 check_prodcons 2 2 4 20
 report $? "(prodcons) defaults: -p 2 -c 2 -b 4 -n 20 [$checked]"
 
+# ---- B3 dining philosophers ----
+# Every run's log is replayed by tests/check-philosophers-log.awk: fork
+# ownership (never two holders), acquisition order per mode, eating only with
+# both forks, meal counts, the central waiter's grants (asked while holding
+# no fork, both forks reserved together), and (naive) that the watchdog
+# report matches the replayed holds/waits and names a real circular wait.
+# Under `make tsan` every TSan check is on, the lock-order detector included.
+
+check_phil() {   # check_phil <mode> <N> <M> <verified|deadlock>; sets $checked
+    checked=""
+    if [ "$4" = deadlock ]; then
+        # Exit 2 after the watchdog's 2 s, one stderr line.
+        [ "$status" -eq 2 ] && [ "$elapsed" -ge 2 ] && [ "$elapsed" -le 6 ] &&
+            [ "$(cat "$err_file")" = "philosophers: deadlock detected by the watchdog" ] || return 1
+    else
+        [ "$status" -eq 0 ] && [ ! -s "$err_file" ] && in_time || return 1
+    fi
+    ! sanitizer_report || return 1
+    checked=$(awk -v MODE="$1" -v N="$2" -v M="$3" -v EXPECT="$4" \
+                  -f tests/check-philosophers-log.awk "$out_file") || return 1
+    [ "${checked%% *}" = OK ]
+}
+
+# Naive mode: guaranteed circular wait; watchdog report and exit status 2.
+# (Not under TSan: it is the intentionally deadlocking mode.)
+if [ -z "$SAFE_ONLY" ]; then
+    for n in 5 2; do
+        run "$MINIOS" sync philosophers --mode naive -n "$n" -m 3
+        check_phil naive "$n" 3 deadlock &&
+            [ "$checked" = "OK deadlock cycle=$n meals=0" ] &&
+            grep -qx "  P0 holds fork 0, waits for fork 1" "$out_file" &&
+            grep -qx "  P$((n - 1)) holds fork $((n - 1)), waits for fork 0" "$out_file"
+        report $? "(philosophers) naive -n $n: watchdog after 2 s, every philosopher holds its left fork and waits for its right one, exit 2 [$checked]"
+    done
+fi
+
+# mode philosophers meals | what it covers
+phil_cases=(
+    "ordered 5 3|defaults of the course example"
+    "ordered 2 1|smallest table"
+    "ordered 7 10|odd table, more meals"
+    "ordered 62 5|62 philosophers + watchdog + main = 64 threads"
+    "waiter 5 3|central waiter, at most 2 fork pairs granted"
+    "waiter 2 5|both philosophers need both forks: strictly in turn"
+    "waiter 9 4|odd table"
+    "waiter 62 5|62 philosophers, up to 31 grants"
+)
+
+for entry in "${phil_cases[@]}"; do
+    read -r mode n m <<< "${entry%%|*}"
+    run "$MINIOS" sync philosophers --mode "$mode" -n "$n" -m "$m"
+    check_phil "$mode" "$n" "$m" verified
+    report $? "(philosophers) $mode -n $n -m $m: ${entry#*|} [$checked]"
+done
+
+# Defaults: ordered, 5 philosophers, 3 meals.
+run "$MINIOS" sync philosophers
+check_phil ordered 5 3 verified
+report $? "(philosophers) defaults: ordered -n 5 -m 3 [$checked]"
+
 # ---- invalid invocations: exit 1, empty stdout, one exact stderr line ----
 # expected stderr | minios arguments ("Usage: *" = any usage line)
 errors=(
@@ -242,6 +303,19 @@ errors=(
     "Usage: *|sync prodcons -b"
     "Usage: *|sync prodcons -t 4"
     "Usage: *|sync prodcons extra"
+    # B3 dining philosophers
+    "Invalid philosopher count (must be 2-62)|sync philosophers -n 1"
+    "Invalid philosopher count (must be 2-62)|sync philosophers -n 63"
+    "Invalid philosopher count (must be 2-62)|sync philosophers -n five"
+    "Invalid meal count (must be 1-100)|sync philosophers -m 0"
+    "Invalid meal count (must be 1-100)|sync philosophers -m 101"
+    "Invalid meal count (must be 1-100)|sync philosophers -m -3"
+    "Unknown philosophers mode (use naive, ordered or waiter)|sync philosophers --mode greedy"
+    "Usage: *|sync philosophers --mode"
+    "Usage: *|sync philosophers -n"
+    "Usage: *|sync philosophers -m"
+    "Usage: *|sync philosophers -p 3"
+    "Usage: *|sync philosophers extra"
 )
 
 for entry in "${errors[@]}"; do
@@ -255,14 +329,15 @@ done
 # The top-level usage line lists every command, on one line.
 run "$MINIOS"
 check_error "Usage: *" && grep -qF " sched [" "$err_file" &&
-    grep -qF " sync counter|prodcons [options]" "$err_file"
+    grep -qF " sync counter|prodcons|philosophers [options]" "$err_file"
 report $? "(error) no command: one usage line listing sched and sync"
 
-# An unknown sync subcommand lists both subcommands on one line.
+# An unknown sync subcommand lists every subcommand on one line.
 run "$MINIOS" sync bogus
 check_error "Usage: *" && grep -qF " sync counter [" "$err_file" &&
-    grep -qF " sync prodcons [" "$err_file"
-report $? "(error) sync bogus: one usage line listing counter and prodcons"
+    grep -qF " sync prodcons [" "$err_file" &&
+    grep -qF " sync philosophers [" "$err_file"
+report $? "(error) sync bogus: one usage line listing counter, prodcons and philosophers"
 
 # pthread_create failure: with 30 MB of address space only a few 8 MB
 # thread stacks fit. The threads already started must be released and
@@ -279,6 +354,15 @@ if [ -z "$SANITIZER" ]; then
     run bash -c 'ulimit -v 30000 && exec "$0" sync prodcons -p 31 -c 31 -b 1 -n 1000' "$MINIOS"
     check_error "prodcons: could not create thread: *" && [ "$elapsed" -le 5 ]
     report $? "(error) prodcons thread creation failure: blocked threads released, no deadlock"
+
+    # B3: ordered, and naive, where the started philosophers already hold
+    # their left fork and wait at the start-up rendezvous: the rendezvous is
+    # cancelled, forks are released and every thread is joined.
+    for mode in ordered naive; do
+        run bash -c 'ulimit -v 30000 && exec "$0" sync philosophers --mode "$1" -n 62 -m 3' "$MINIOS" "$mode"
+        check_error "philosophers: could not create thread: *" && [ "$elapsed" -le 5 ]
+        report $? "(error) philosophers --mode $mode thread creation failure: started threads stop, no deadlock"
+    done
 fi
 
 # Time-limit backstop: a build whose budget is 200 ms must stop its workers
@@ -294,6 +378,19 @@ if [ -n "$TIMELIMIT_MINIOS" ]; then
     run "$TIMELIMIT_MINIOS" sync prodcons -p 31 -c 31 -b 1 -n 100000
     check_error "prodcons: time limit exceeded (200 ms)" && [ "$elapsed" -le 5 ]
     report $? "(error) prodcons time budget used up: blocked waits end, run reported as error"
+
+    # B3 ordered: 62 x 100 meals take about 0.6 s normally. With 200 ms the
+    # philosophers stop after their current meal and are all joined.
+    run "$TIMELIMIT_MINIOS" sync philosophers --mode ordered -n 62 -m 100
+    check_error "philosophers: time limit exceeded (200 ms)" && [ "$elapsed" -le 5 ]
+    report $? "(error) philosophers ordered time budget used up: threads stop and are joined"
+
+    # B3 naive: the deadline (200 ms) comes before the 2 s watchdog. The
+    # philosophers are blocked on fork mutexes and cannot be joined, so the
+    # program reports the time limit and ends the process (no hang).
+    run "$TIMELIMIT_MINIOS" sync philosophers --mode naive -n 5 -m 3
+    check_error "philosophers: time limit exceeded (200 ms)" && [ "$elapsed" -le 5 ]
+    report $? "(error) philosophers naive time budget used up while blocked: process ends, no hang"
 fi
 
 echo "Total: $((pass + fail)), passed: $pass, failed: $fail"

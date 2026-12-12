@@ -17,11 +17,13 @@ int sync_command(int argc, char *argv[]);
 
 // Usage texts (after the program name). SYNC_USAGE is the short form shown
 // in the top-level usage line; each subcommand prints its own full form.
-#define SYNC_USAGE "sync counter|prodcons [options]"
+#define SYNC_USAGE "sync counter|prodcons|philosophers [options]"
 #define SYNC_COUNTER_USAGE \
     "sync counter [--mode safe|unsafe] [-t threads] [-n increments]"
 #define SYNC_PRODCONS_USAGE \
     "sync prodcons [-p producers] [-c consumers] [-b buffer-size] [-n items]"
+#define SYNC_PHILOSOPHERS_USAGE \
+    "sync philosophers [--mode naive|ordered|waiter] [-n philosophers] [-m meals]"
 
 // Wall-clock budget for the threaded part of a sync run. Workers stop
 // when it is used up and the run is reported as an error. It leaves room
@@ -143,5 +145,107 @@ int prodcons_run(
 );
 
 void prodcons_free_result(ProdConsResult *result);
+
+// ---- B3: dining philosophers -------------------------------------------
+
+typedef enum {
+    PHIL_NAIVE,      // left fork, then right fork: circular wait possible
+    PHIL_ORDERED,    // lower-numbered fork first: no circular wait
+    PHIL_WAITER      // a central waiter grants both forks together (provisional)
+} PhilMode;
+
+#define PHIL_DEFAULT_PHILOSOPHERS 5
+#define PHIL_DEFAULT_MEALS 3
+#define PHIL_MIN_PHILOSOPHERS 2
+// Philosophers + watchdog + main must stay within MINIOS_MAX_THREADS.
+#define PHIL_MAX_PHILOSOPHERS (MINIOS_MAX_THREADS - 2)
+#define PHIL_MAX_MEALS 100
+
+// Fixed activity durations. They keep the runs short and make waiting
+// visible; overridable at build time.
+#ifndef PHIL_THINK_MS
+#define PHIL_THINK_MS 1
+#endif
+#ifndef PHIL_EAT_MS
+#define PHIL_EAT_MS 2
+#endif
+
+// Watchdog: no philosopher state change for this long (CLOCK_MONOTONIC)
+// means the run is stalled. Course requirement: 2 seconds.
+#ifndef PHIL_STALL_MS
+#define PHIL_STALL_MS 2000
+#endif
+#define PHIL_WATCHDOG_PERIOD_MS 50
+
+typedef struct {
+    PhilMode mode;
+    int philosophers;   // PHIL_MIN_PHILOSOPHERS .. PHIL_MAX_PHILOSOPHERS
+    int meals;          // per philosopher, 1 .. PHIL_MAX_MEALS
+} PhilConfig;
+
+typedef enum {
+    PHIL_EV_THINK,         // starts thinking
+    PHIL_EV_HUNGRY,        // wants to eat (value: meal number)
+    PHIL_EV_ASK,           // waiter mode: asks for both forks (value: left fork)
+    PHIL_EV_GRANT,         // waiter mode: both forks reserved (value: left fork)
+    PHIL_EV_WAIT_FORK,     // about to block on a fork (value: fork)
+    PHIL_EV_TAKE_FORK,     // holds the fork now (value: fork)
+    PHIL_EV_EAT,           // holds both forks, eats (value: meal number)
+    PHIL_EV_RELEASE_FORK,  // puts a fork down (value: fork)
+    PHIL_EV_RETURN,        // waiter mode: reservations given back (value: left fork)
+    PHIL_EV_DONE           // finished all meals (value: meals eaten)
+} PhilEventType;
+
+typedef struct {
+    PhilEventType type;
+    int philosopher;
+    int value;
+    long long time_ns;     // since the start of the run
+} PhilEvent;
+
+typedef struct {
+    PhilEvent *events;     // in the order the state changes happened
+    size_t event_count;
+
+    int *meals;                // per philosopher
+    long long *max_wait_ns;    // per philosopher: longest hungry -> eating
+    long long *total_wait_ns;  // per philosopher: sum over its meals
+    long long total_meals;
+    long long invariant_checks;   // all passed (a failure aborts the run)
+    int max_eating;               // most philosophers eating at once
+    int max_granted;              // waiter mode: most grants held at once
+    long long elapsed_ns;
+
+    // Set when the watchdog stopped a stalled run (deadlock). Snapshot of
+    // every philosopher taken under the state lock at detection time;
+    // -1 means none.
+    int deadlocked;
+    long long stalled_ns;      // time without progress when detected
+    int *held_first;           // a fork the philosopher holds
+    int *held_second;          // a second fork it holds
+    int *waiting_for;          // the fork it is blocked on
+    int *cycle;                // philosophers on the circular wait, in order
+    int cycle_length;          // 0 when no cycle was found
+
+    // Non-zero when philosopher threads are still blocked and could not be
+    // joined (deadlock, or a time limit hit while blocked). Their shared
+    // state stays allocated; the caller must print and end the process.
+    int threads_blocked;
+} PhilResult;
+
+// Runs the philosophers with a watchdog thread.
+//   0  every philosopher finished; the caller checks the result fields
+//   1  the watchdog detected a stall: `deadlocked` and the snapshot are
+//      set, `threads_blocked` is 1
+//  -1  failure (invalid configuration, out of memory, thread creation,
+//      mutex/semaphore error, violated invariant, time limit) with a
+//      one-line message in `error`; `threads_blocked` tells whether the
+//      threads could be joined.
+// When `threads_blocked` is 0 every thread was joined and every resource
+// except the result arrays released; free those with phil_free_result().
+int phil_run(const PhilConfig *config, PhilResult *result,
+             char *error, size_t error_size);
+
+void phil_free_result(PhilResult *result);
 
 #endif

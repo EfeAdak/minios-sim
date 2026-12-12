@@ -1,12 +1,22 @@
 #!/usr/bin/env bash
-# Controlled ThreadSanitizer experiment for B1 (`make tsan-race`).
+# Controlled ThreadSanitizer experiments (`make tsan-race`).
 #
 # This is deliberately separate from the TSan-clean suite (`make tsan`):
-# here a sanitizer report is the EXPECTED outcome for the unsafe mode.
+# here some sanitizer reports are the EXPECTED outcome.
+#   B1 counter
 #   1. Control:    safe mode under TSan  -> exit 0, no TSan report.
 #   2. Experiment: unsafe mode under TSan -> TSan must report a data race
 #                  in src/sync/counter.c (exit status 66 from TSAN_OPTIONS).
-# The experiment fails if TSan does NOT detect the race, or cannot start.
+#   B3 philosophers, with TSan's lock-order (potential deadlock) detector ON
+#   (these two are also part of the clean `make tsan` suite; here they are
+#   shown next to the B1 experiment as the deadlock-free counterparts)
+#   3. Ordered mode: forks are always locked lower number first, so the
+#      lock-order graph has no cycle -> no TSan report at all.
+#   4. Waiter mode: the central waiter reserves both forks together and
+#      the philosopher then locks them with pthread_mutex_trylock, which
+#      cannot wait -> no lock-order cycle, no data race, no report at all.
+# The experiments fail if TSan does NOT report what is expected, reports
+# something else, or cannot start.
 #
 # Environment: MINIOS = TSan build (default build/minios-tsan). On WSL2 the
 # Makefile launches this script under `setarch -R` (see README).
@@ -58,6 +68,22 @@ result $? "experiment: sync counter --mode unsafe -t 4 -n 2000 is reported as a 
 if [ "$status" -eq 66 ]; then
     echo "      $(grep -m1 'SUMMARY: ThreadSanitizer' "$tmpdir/err")"
 fi
+
+# 3. Ordered philosophers: no report, even with lock-order checking on.
+timeout 30 "$MINIOS" sync philosophers --mode ordered -n 5 -m 3 \
+    > "$tmpdir/out" 2> "$tmpdir/err"
+status=$?
+[ "$status" -eq 0 ] && ! grep -q 'ThreadSanitizer' "$tmpdir/err" &&
+    grep -qx 'Result: VERIFIED' "$tmpdir/out"
+result $? "philosophers --mode ordered: no TSan report (no lock-order cycle, no data race)"
+
+# 4. Waiter philosophers: no report either (central waiter, trylock).
+timeout 30 "$MINIOS" sync philosophers --mode waiter -n 5 -m 3 \
+    > "$tmpdir/out" 2> "$tmpdir/err"
+status=$?
+[ "$status" -eq 0 ] && ! grep -q 'ThreadSanitizer' "$tmpdir/err" &&
+    grep -qx 'Result: VERIFIED' "$tmpdir/out"
+result $? "philosophers --mode waiter: no TSan report (no lock-order cycle, no data race)"
 
 echo "Total: $((pass + fail)), passed: $pass, failed: $fail"
 [ "$fail" -eq 0 ]

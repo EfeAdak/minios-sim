@@ -1,0 +1,514 @@
+B3 dining philosophers: recorded runs
+====================================
+Date:      2026-12-12 17:23 +0300
+Commit:    1f7ef5c + uncommitted B3 changes
+System:    Ubuntu 24.04.1 LTS, WSL2 kernel 6.6.87.2-microsoft-standard-WSL2, 20 logical CPUs
+Compiler:  gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+Build:     make (normal build). Think 1 ms, eat 2 ms, watchdog stall limit 2000 ms.
+
+1) Naive mode: watchdog detects the deadlock, exit status 2
+-----------------------------------------------------------
+$ ./minios sync philosophers --mode naive -n 5 -m 3
+Dining philosophers (naive): 5 philosophers, 3 meals each
+Events:
+     1      0.092 ms P0  THINK
+     2      0.110 ms P2  THINK
+     3      0.127 ms P3  THINK
+     4      0.136 ms P1  THINK
+     5      0.141 ms P4  THINK
+     6      1.174 ms P3  HUNGRY  meal=1
+     7      1.287 ms P2  HUNGRY  meal=1
+     8      1.288 ms P2  WAIT    fork=2
+     9      1.289 ms P2  TAKE    fork=2
+    10      1.337 ms P4  HUNGRY  meal=1
+    11      1.390 ms P4  WAIT    fork=4
+    12      1.390 ms P4  TAKE    fork=4
+    13      1.393 ms P0  HUNGRY  meal=1
+    14      1.401 ms P0  WAIT    fork=0
+    15      1.422 ms P3  WAIT    fork=3
+    16      1.426 ms P0  TAKE    fork=0
+    17      1.436 ms P3  TAKE    fork=3
+    18      1.517 ms P1  HUNGRY  meal=1
+    19      1.548 ms P1  WAIT    fork=1
+    20      1.628 ms P1  TAKE    fork=1
+    21      1.677 ms P2  WAIT    fork=3
+    22      1.678 ms P1  WAIT    fork=2
+    23      1.690 ms P0  WAIT    fork=1
+    24      1.751 ms P4  WAIT    fork=0
+    25      1.869 ms P3  WAIT    fork=4
+Watchdog: no progress for 2011 ms (CLOCK_MONOTONIC), run stalled
+  P0 holds fork 0, waits for fork 1
+  P1 holds fork 1, waits for fork 2
+  P2 holds fork 2, waits for fork 3
+  P3 holds fork 3, waits for fork 4
+  P4 holds fork 4, waits for fork 0
+Circular wait: P0 -> P1 -> P2 -> P3 -> P4 -> P0
+Meals eaten before the stall: 0 of 15
+Result: DEADLOCK
+(exit status 2; stderr: philosophers: deadlock detected by the watchdog wall time 2.02 s)
+Independent log check: OK deadlock cycle=5 meals=0
+
+2) Ordered mode: successful run
+-------------------------------
+$ ./minios sync philosophers --mode ordered -n 5 -m 3
+Dining philosophers (ordered): 5 philosophers, 3 meals each
+Events:
+     1      0.094 ms P0  THINK
+     2      0.104 ms P1  THINK
+     3      0.222 ms P2  THINK
+     4      0.242 ms P3  THINK
+     5      0.259 ms P4  THINK
+     6      1.170 ms P1  HUNGRY  meal=1
+     7      1.187 ms P1  WAIT    fork=1
+     8      1.187 ms P1  TAKE    fork=1
+     9      1.187 ms P1  WAIT    fork=2
+    10      1.188 ms P1  TAKE    fork=2
+    11      1.188 ms P1  EAT     meal=1
+    12      1.270 ms P0  HUNGRY  meal=1
+    13      1.285 ms P0  WAIT    fork=0
+    14      1.285 ms P0  TAKE    fork=0
+    15      1.285 ms P0  WAIT    fork=1
+    16      1.309 ms P3  HUNGRY  meal=1
+    17      1.377 ms P3  WAIT    fork=3
+    18      1.377 ms P3  TAKE    fork=3
+    19      1.377 ms P3  WAIT    fork=4
+    20      1.377 ms P3  TAKE    fork=4
+    21      1.377 ms P3  EAT     meal=1
+    22      1.383 ms P2  HUNGRY  meal=1
+    23      1.395 ms P2  WAIT    fork=2
+    24      1.427 ms P4  HUNGRY  meal=1
+    25      1.428 ms P4  WAIT    fork=0
+    26      3.312 ms P1  RELEASE fork=2
+    27      3.355 ms P1  RELEASE fork=1
+    28      3.380 ms P2  TAKE    fork=2
+    29      3.422 ms P2  WAIT    fork=3
+    30      3.434 ms P3  RELEASE fork=4
+    31      3.435 ms P3  RELEASE fork=3
+    32      3.440 ms P1  THINK
+    33      3.452 ms P0  TAKE    fork=1
+    34      3.460 ms P0  EAT     meal=1
+    35      3.484 ms P2  TAKE    fork=3
+    36      3.508 ms P2  EAT     meal=1
+    37      3.515 ms P3  THINK
+    38      4.591 ms P3  HUNGRY  meal=2
+    39      4.609 ms P3  WAIT    fork=3
+    40      4.624 ms P1  HUNGRY  meal=2
+    41      4.624 ms P1  WAIT    fork=1
+    42      5.614 ms P2  RELEASE fork=3
+    43      5.646 ms P2  RELEASE fork=2
+    44      5.669 ms P2  THINK
+    45      5.726 ms P3  TAKE    fork=3
+    46      5.740 ms P3  WAIT    fork=4
+    47      5.756 ms P3  TAKE    fork=4
+    48      5.771 ms P3  EAT     meal=2
+    49      5.797 ms P0  RELEASE fork=1
+    50      5.819 ms P0  RELEASE fork=0
+    51      5.862 ms P1  TAKE    fork=1
+    52      5.864 ms P0  THINK
+    53      5.870 ms P1  WAIT    fork=2
+    54      5.870 ms P1  TAKE    fork=2
+    55      5.870 ms P1  EAT     meal=2
+    56      5.880 ms P4  TAKE    fork=0
+    57      5.912 ms P4  WAIT    fork=4
+    58      6.785 ms P2  HUNGRY  meal=2
+    59      6.821 ms P2  WAIT    fork=2
+    60      6.918 ms P0  HUNGRY  meal=2
+    61      6.940 ms P0  WAIT    fork=0
+    62      7.924 ms P1  RELEASE fork=2
+    63      7.944 ms P3  RELEASE fork=4
+    64      7.948 ms P1  RELEASE fork=1
+    65      7.956 ms P1  THINK
+    66      7.957 ms P2  TAKE    fork=2
+    67      7.957 ms P2  WAIT    fork=3
+    68      7.968 ms P3  RELEASE fork=3
+    69      7.994 ms P3  THINK
+    70      8.022 ms P2  TAKE    fork=3
+    71      8.030 ms P2  EAT     meal=2
+    72      8.051 ms P4  TAKE    fork=4
+    73      8.051 ms P4  EAT     meal=1
+    74      9.021 ms P1  HUNGRY  meal=3
+    75      9.039 ms P1  WAIT    fork=1
+    76      9.039 ms P1  TAKE    fork=1
+    77      9.039 ms P1  WAIT    fork=2
+    78      9.083 ms P3  HUNGRY  meal=3
+    79      9.107 ms P3  WAIT    fork=3
+    80     10.114 ms P2  RELEASE fork=3
+    81     10.146 ms P4  RELEASE fork=4
+    82     10.171 ms P4  RELEASE fork=0
+    83     10.178 ms P4  THINK
+    84     10.186 ms P3  TAKE    fork=3
+    85     10.186 ms P3  WAIT    fork=4
+    86     10.187 ms P3  TAKE    fork=4
+    87     10.187 ms P3  EAT     meal=3
+    88     10.188 ms P2  RELEASE fork=2
+    89     10.198 ms P2  THINK
+    90     10.224 ms P1  TAKE    fork=2
+    91     10.258 ms P1  EAT     meal=3
+    92     10.262 ms P0  TAKE    fork=0
+    93     10.279 ms P0  WAIT    fork=1
+    94     11.241 ms P4  HUNGRY  meal=2
+    95     11.263 ms P4  WAIT    fork=0
+    96     11.279 ms P2  HUNGRY  meal=3
+    97     11.335 ms P2  WAIT    fork=2
+    98     12.370 ms P3  RELEASE fork=4
+    99     12.387 ms P3  RELEASE fork=3
+   100     12.387 ms P3  DONE    meals=3
+   101     13.943 ms P1  RELEASE fork=2
+   102     13.979 ms P1  RELEASE fork=1
+   103     14.045 ms P2  TAKE    fork=2
+   104     14.047 ms P1  DONE    meals=3
+   105     14.048 ms P2  WAIT    fork=3
+   106     14.065 ms P2  TAKE    fork=3
+   107     14.080 ms P2  EAT     meal=3
+   108     14.087 ms P0  TAKE    fork=1
+   109     14.089 ms P0  EAT     meal=2
+   110     16.138 ms P2  RELEASE fork=3
+   111     16.163 ms P2  RELEASE fork=2
+   112     16.203 ms P2  DONE    meals=3
+   113     16.216 ms P0  RELEASE fork=1
+   114     17.915 ms P0  RELEASE fork=0
+   115     17.929 ms P0  THINK
+   116     17.937 ms P4  TAKE    fork=0
+   117     17.963 ms P4  WAIT    fork=4
+   118     17.980 ms P4  TAKE    fork=4
+   119     17.997 ms P4  EAT     meal=2
+   120     20.216 ms P4  RELEASE fork=4
+   121     20.233 ms P4  RELEASE fork=0
+   122     20.233 ms P4  THINK
+   123     21.313 ms P4  HUNGRY  meal=3
+   124     21.336 ms P4  WAIT    fork=0
+   125     21.338 ms P4  TAKE    fork=0
+   126     21.338 ms P4  WAIT    fork=4
+   127     21.338 ms P4  TAKE    fork=4
+   128     21.338 ms P4  EAT     meal=3
+   129     21.403 ms P0  HUNGRY  meal=3
+   130     21.417 ms P0  WAIT    fork=0
+   131     23.465 ms P4  RELEASE fork=4
+   132     23.599 ms P4  RELEASE fork=0
+   133     23.646 ms P4  DONE    meals=3
+   134     23.720 ms P0  TAKE    fork=0
+   135     23.743 ms P0  WAIT    fork=1
+   136     23.744 ms P0  TAKE    fork=1
+   137     23.744 ms P0  EAT     meal=3
+   138     27.592 ms P0  RELEASE fork=1
+   139     27.607 ms P0  RELEASE fork=0
+   140     27.608 ms P0  DONE    meals=3
+Philosopher  Meals  Max wait (ms)  Avg wait (ms)
+P0               3          7.148          3.883
+P1               3          1.246          0.822
+P2               3          2.746          2.022
+P3               3          1.161          0.747
+P4               3          6.734          4.453
+Total meals: 15 (expected 15)
+Invariant checks: 75 passed (no fork held by two philosophers; eating only with both forks)
+Most philosophers eating at once: 2
+Max wait: longest 7.148 ms (P0), shortest 1.161 ms (P3)
+Elapsed time: 27.660 ms
+Result: VERIFIED
+(exit status 0; stderr: wall time 0.03 s)
+Independent log check: OK meals=15 max_eating=2
+
+3) Waiter mode: successful run
+------------------------------
+$ ./minios sync philosophers --mode waiter -n 5 -m 3
+Dining philosophers (waiter): 5 philosophers, 3 meals each
+Events:
+     1      0.099 ms P0  THINK
+     2      0.112 ms P1  THINK
+     3      0.118 ms P3  THINK
+     4      0.129 ms P2  THINK
+     5      0.132 ms P4  THINK
+     6      1.277 ms P1  HUNGRY  meal=1
+     7      1.311 ms P1  ASK     forks=1,2
+     8      1.339 ms P1  GRANT   forks=1,2
+     9      1.347 ms P1  TAKE    fork=1
+    10      1.362 ms P1  TAKE    fork=2
+    11      1.377 ms P1  EAT     meal=1
+    12      2.644 ms P2  HUNGRY  meal=1
+    13      2.661 ms P2  ASK     forks=2,3
+    14      3.066 ms P3  HUNGRY  meal=1
+    15      3.096 ms P3  ASK     forks=3,4
+    16      3.097 ms P3  GRANT   forks=3,4
+    17      3.097 ms P3  TAKE    fork=3
+    18      3.097 ms P3  TAKE    fork=4
+    19      3.097 ms P3  EAT     meal=1
+    20      3.108 ms P4  HUNGRY  meal=1
+    21      3.145 ms P4  ASK     forks=4,0
+    22      3.148 ms P0  HUNGRY  meal=1
+    23      3.148 ms P0  ASK     forks=0,1
+    24      3.443 ms P1  RELEASE fork=2
+    25      3.458 ms P1  RELEASE fork=1
+    26      3.495 ms P1  RETURN  forks=1,2
+    27      3.532 ms P0  GRANT   forks=0,1
+    28      3.533 ms P1  THINK
+    29      3.542 ms P0  TAKE    fork=0
+    30      3.542 ms P0  TAKE    fork=1
+    31      3.543 ms P0  EAT     meal=1
+    32      4.634 ms P1  HUNGRY  meal=2
+    33      4.731 ms P1  ASK     forks=1,2
+    34      5.160 ms P3  RELEASE fork=4
+    35      5.182 ms P3  RELEASE fork=3
+    36      5.182 ms P3  RETURN  forks=3,4
+    37      5.212 ms P3  THINK
+    38      5.253 ms P2  GRANT   forks=2,3
+    39      5.261 ms P2  TAKE    fork=2
+    40      5.261 ms P2  TAKE    fork=3
+    41      5.261 ms P2  EAT     meal=1
+    42      5.617 ms P0  RELEASE fork=1
+    43      5.641 ms P0  RELEASE fork=0
+    44      5.642 ms P0  RETURN  forks=0,1
+    45      5.665 ms P0  THINK
+    46      5.695 ms P4  GRANT   forks=4,0
+    47      5.712 ms P4  TAKE    fork=4
+    48      5.728 ms P4  TAKE    fork=0
+    49      5.744 ms P4  EAT     meal=1
+    50      6.286 ms P3  HUNGRY  meal=2
+    51      6.309 ms P3  ASK     forks=3,4
+    52      6.755 ms P0  HUNGRY  meal=2
+    53      6.778 ms P0  ASK     forks=0,1
+    54      7.352 ms P2  RELEASE fork=3
+    55      7.399 ms P2  RELEASE fork=2
+    56      7.399 ms P2  RETURN  forks=2,3
+    57      7.425 ms P1  GRANT   forks=1,2
+    58      7.431 ms P2  THINK
+    59      7.437 ms P1  TAKE    fork=1
+    60      7.437 ms P1  TAKE    fork=2
+    61      7.437 ms P1  EAT     meal=2
+    62      8.636 ms P2  HUNGRY  meal=2
+    63      8.659 ms P2  ASK     forks=2,3
+    64      9.153 ms P4  RELEASE fork=0
+    65      9.186 ms P4  RELEASE fork=4
+    66      9.186 ms P4  RETURN  forks=4,0
+    67      9.217 ms P4  THINK
+    68      9.239 ms P3  GRANT   forks=3,4
+    69      9.248 ms P3  TAKE    fork=3
+    70      9.248 ms P3  TAKE    fork=4
+    71      9.248 ms P3  EAT     meal=2
+    72      9.494 ms P1  RELEASE fork=2
+    73      9.519 ms P1  RELEASE fork=1
+    74      9.536 ms P1  RETURN  forks=1,2
+    75      9.564 ms P0  GRANT   forks=0,1
+    76      9.568 ms P1  THINK
+    77      9.573 ms P0  TAKE    fork=0
+    78      9.573 ms P0  TAKE    fork=1
+    79      9.573 ms P0  EAT     meal=2
+    80     10.348 ms P4  HUNGRY  meal=2
+    81     10.372 ms P4  ASK     forks=4,0
+    82     10.628 ms P1  HUNGRY  meal=3
+    83     10.652 ms P1  ASK     forks=1,2
+    84     11.323 ms P3  RELEASE fork=4
+    85     11.346 ms P3  RELEASE fork=3
+    86     11.347 ms P3  RETURN  forks=3,4
+    87     11.375 ms P3  THINK
+    88     11.401 ms P2  GRANT   forks=2,3
+    89     11.424 ms P2  TAKE    fork=2
+    90     11.435 ms P2  TAKE    fork=3
+    91     11.435 ms P2  EAT     meal=2
+    92     11.627 ms P0  RELEASE fork=1
+    93     11.652 ms P0  RELEASE fork=0
+    94     11.669 ms P0  RETURN  forks=0,1
+    95     11.701 ms P0  THINK
+    96     11.718 ms P4  GRANT   forks=4,0
+    97     11.743 ms P4  TAKE    fork=4
+    98     11.760 ms P4  TAKE    fork=0
+    99     11.777 ms P4  EAT     meal=2
+   100     12.433 ms P3  HUNGRY  meal=3
+   101     12.458 ms P3  ASK     forks=3,4
+   102     12.755 ms P0  HUNGRY  meal=3
+   103     12.779 ms P0  ASK     forks=0,1
+   104     13.520 ms P2  RELEASE fork=3
+   105     13.539 ms P2  RELEASE fork=2
+   106     13.539 ms P2  RETURN  forks=2,3
+   107     13.568 ms P2  THINK
+   108     13.586 ms P1  GRANT   forks=1,2
+   109     13.631 ms P1  TAKE    fork=1
+   110     13.631 ms P1  TAKE    fork=2
+   111     13.632 ms P1  EAT     meal=3
+   112     14.736 ms P4  RELEASE fork=0
+   113     14.765 ms P4  RELEASE fork=4
+   114     14.802 ms P4  RETURN  forks=4,0
+   115     14.824 ms P2  HUNGRY  meal=3
+   116     14.826 ms P4  THINK
+   117     14.833 ms P2  ASK     forks=2,3
+   118     14.851 ms P3  GRANT   forks=3,4
+   119     14.859 ms P3  TAKE    fork=3
+   120     14.859 ms P3  TAKE    fork=4
+   121     14.860 ms P3  EAT     meal=3
+   122     15.695 ms P1  RELEASE fork=2
+   123     15.714 ms P1  RELEASE fork=1
+   124     15.714 ms P1  RETURN  forks=1,2
+   125     15.728 ms P1  DONE    meals=3
+   126     15.773 ms P0  GRANT   forks=0,1
+   127     15.798 ms P0  TAKE    fork=0
+   128     15.816 ms P0  TAKE    fork=1
+   129     15.833 ms P0  EAT     meal=3
+   130     15.887 ms P4  HUNGRY  meal=3
+   131     15.941 ms P4  ASK     forks=4,0
+   132     16.993 ms P3  RELEASE fork=4
+   133     17.092 ms P3  RELEASE fork=3
+   134     17.093 ms P3  RETURN  forks=3,4
+   135     17.191 ms P3  DONE    meals=3
+   136     17.196 ms P2  GRANT   forks=2,3
+   137     17.218 ms P2  TAKE    fork=2
+   138     17.233 ms P2  TAKE    fork=3
+   139     17.234 ms P2  EAT     meal=3
+   140     17.904 ms P0  RELEASE fork=1
+   141     17.927 ms P0  RELEASE fork=0
+   142     17.943 ms P0  RETURN  forks=0,1
+   143     17.968 ms P0  DONE    meals=3
+   144     18.007 ms P4  GRANT   forks=4,0
+   145     18.035 ms P4  TAKE    fork=4
+   146     18.052 ms P4  TAKE    fork=0
+   147     18.069 ms P4  EAT     meal=3
+   148     19.329 ms P2  RELEASE fork=3
+   149     19.360 ms P2  RELEASE fork=2
+   150     19.360 ms P2  RETURN  forks=2,3
+   151     19.360 ms P2  DONE    meals=3
+   152     20.184 ms P4  RELEASE fork=0
+   153     20.216 ms P4  RELEASE fork=4
+   154     20.216 ms P4  RETURN  forks=4,0
+   155     20.217 ms P4  DONE    meals=3
+Philosopher  Meals  Max wait (ms)  Avg wait (ms)
+P0               3          3.053          2.081
+P1               3          2.979          1.919
+P2               3          2.776          2.593
+P3               3          2.940          1.781
+P4               3          2.599          2.044
+Total meals: 15 (expected 15)
+Invariant checks: 105 passed (no fork held by two philosophers; eating only with both forks)
+Most philosophers eating at once: 2
+Most fork pairs granted at once: 2 (at most 2)
+Max wait: longest 3.053 ms (P0), shortest 2.599 ms (P4)
+Elapsed time: 20.237 ms
+Result: VERIFIED
+(exit status 0; stderr: wall time 0.02 s)
+Independent log check: OK meals=15 max_eating=2 max_grants=2
+
+4) Meals and maximum waits per philosopher (3 runs each, 5 philosophers x 20 meals)
+-----------------------------------------------------------------------------------
+--- ordered, run 1: ./minios sync philosophers --mode ordered -n 5 -m 20
+Philosopher  Meals  Max wait (ms)  Avg wait (ms)
+P0              20         10.955          3.436
+P1              20          5.429          2.420
+P2              20          5.432          1.969
+P3              20          5.312          1.783
+P4              20          8.038          3.343
+Total meals: 100 (expected 100)
+Invariant checks: 500 passed (no fork held by two philosophers; eating only with both forks)
+Most philosophers eating at once: 2
+Max wait: longest 10.955 ms (P0), shortest 5.312 ms (P3)
+Elapsed time: 142.298 ms
+Result: VERIFIED
+(exit status 0; 905 event lines not shown; log check: OK meals=100 max_eating=2)
+--- ordered, run 2: ./minios sync philosophers --mode ordered -n 5 -m 20
+Philosopher  Meals  Max wait (ms)  Avg wait (ms)
+P0              20          5.702          2.570
+P1              20          5.269          2.411
+P2              20          5.280          2.237
+P3              20          5.442          2.176
+P4              20          5.649          2.514
+Total meals: 100 (expected 100)
+Invariant checks: 500 passed (no fork held by two philosophers; eating only with both forks)
+Most philosophers eating at once: 2
+Max wait: longest 5.702 ms (P0), shortest 5.269 ms (P1)
+Elapsed time: 126.651 ms
+Result: VERIFIED
+(exit status 0; 905 event lines not shown; log check: OK meals=100 max_eating=2)
+--- ordered, run 3: ./minios sync philosophers --mode ordered -n 5 -m 20
+Philosopher  Meals  Max wait (ms)  Avg wait (ms)
+P0              20          8.426          3.018
+P1              20          6.509          2.610
+P2              20          5.230          1.841
+P3              20          4.051          1.791
+P4              20          8.402          3.444
+Total meals: 100 (expected 100)
+Invariant checks: 500 passed (no fork held by two philosophers; eating only with both forks)
+Most philosophers eating at once: 2
+Max wait: longest 8.426 ms (P0), shortest 4.051 ms (P3)
+Elapsed time: 141.007 ms
+Result: VERIFIED
+(exit status 0; 905 event lines not shown; log check: OK meals=100 max_eating=2)
+--- waiter, run 1: ./minios sync philosophers --mode waiter -n 5 -m 20
+Philosopher  Meals  Max wait (ms)  Avg wait (ms)
+P0              20          5.982          2.278
+P1              20          8.418          2.995
+P2              20          7.203          1.995
+P3              20         13.680          2.777
+P4              20          6.140          2.215
+Total meals: 100 (expected 100)
+Invariant checks: 700 passed (no fork held by two philosophers; eating only with both forks)
+Most philosophers eating at once: 2
+Most fork pairs granted at once: 2 (at most 2)
+Max wait: longest 13.680 ms (P3), shortest 5.982 ms (P0)
+Elapsed time: 132.438 ms
+Result: VERIFIED
+(exit status 0; 1005 event lines not shown; log check: OK meals=100 max_eating=2 max_grants=2)
+--- waiter, run 2: ./minios sync philosophers --mode waiter -n 5 -m 20
+Philosopher  Meals  Max wait (ms)  Avg wait (ms)
+P0              20         10.332          3.001
+P1              20          7.097          2.361
+P2              20          4.296          1.777
+P3              20          5.488          2.450
+P4              20          7.591          2.351
+Total meals: 100 (expected 100)
+Invariant checks: 700 passed (no fork held by two philosophers; eating only with both forks)
+Most philosophers eating at once: 2
+Most fork pairs granted at once: 2 (at most 2)
+Max wait: longest 10.332 ms (P0), shortest 4.296 ms (P2)
+Elapsed time: 133.284 ms
+Result: VERIFIED
+(exit status 0; 1005 event lines not shown; log check: OK meals=100 max_eating=2 max_grants=2)
+--- waiter, run 3: ./minios sync philosophers --mode waiter -n 5 -m 20
+Philosopher  Meals  Max wait (ms)  Avg wait (ms)
+P0              20          3.340          1.946
+P1              20          5.813          2.418
+P2              20          6.053          2.340
+P3              20          8.722          2.725
+P4              20          7.497          1.981
+Total meals: 100 (expected 100)
+Invariant checks: 700 passed (no fork held by two philosophers; eating only with both forks)
+Most philosophers eating at once: 2
+Most fork pairs granted at once: 2 (at most 2)
+Max wait: longest 8.722 ms (P3), shortest 3.340 ms (P0)
+Elapsed time: 130.500 ms
+Result: VERIFIED
+(exit status 0; 1005 event lines not shown; log check: OK meals=100 max_eating=2 max_grants=2)
+
+5) Larger table (62 philosophers x 5 meals: 62 philosopher threads + watchdog + main = 64)
+------------------------------------------------------------------------------------------
+--- ordered: ./minios sync philosophers --mode ordered -n 62 -m 5 (summary lines)
+(exit status 0)
+Total meals: 310 (expected 310)
+Invariant checks: 1550 passed (no fork held by two philosophers; eating only with both forks)
+Most philosophers eating at once: 25
+Max wait: longest 14.866 ms (P61), shortest 1.575 ms (P41)
+Elapsed time: 49.801 ms
+Result: VERIFIED
+--- waiter: ./minios sync philosophers --mode waiter -n 62 -m 5 (summary lines)
+(exit status 0)
+Total meals: 310 (expected 310)
+Invariant checks: 2170 passed (no fork held by two philosophers; eating only with both forks)
+Most philosophers eating at once: 28
+Most fork pairs granted at once: 28 (at most 31)
+Max wait: longest 13.860 ms (P22), shortest 2.527 ms (P1)
+Elapsed time: 48.134 ms
+Result: VERIFIED
+
+6) Fairness observations (from sections 4 and 5)
+------------------------------------------------
+- Every philosopher ate exactly its 20 meals in every ordered and waiter run, so no
+  philosopher starved in these runs. That is an observation, not a proof: see the README
+  section "Deadlock freedom vs starvation freedom".
+- Ordered mode is asymmetric by position. In all three 5x20 runs P0 and P4 had the two highest
+  average waits (2.5-3.4 ms; the others 1.8-2.6 ms), and in runs 1 and 3 also the two longest
+  maximum waits (8.0-11.0 ms vs at most 6.5 ms). Both take fork 0 first (P0 as its left fork,
+  P4 as its lower-numbered right fork), so they compete for the same first fork.
+- The central waiter shows no fixed positional disadvantage: the philosopher with the longest
+  maximum wait changes from run to run (P3, P0, P3). Its maximum waits are not smaller, though
+  (3.3-13.7 ms): the waiter grants whoever finds both forks free when it re-checks, without a
+  queue, so a hungry philosopher can be overtaken several times in a row by its neighbours.
+- The average waits are similar in both modes (2.3-2.6 ms per run), and at most 2 of 5
+  philosophers ate at the same time in every run (the maximum possible for 5 philosophers);
+  the waiter also granted at most 2 fork pairs at once.
+- With 62 philosophers the spread grows in both modes (ordered max waits 1.6-14.9 ms, waiter
+  2.5-13.9 ms in the recorded runs); all 310 meals were still eaten.

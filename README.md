@@ -27,6 +27,7 @@ make
 ./minios sched --compare [-q quantum] [-c cs-cost] <input-file>
 ./minios sync counter [--mode safe|unsafe] [-t threads] [-n increments]   # provisional, see Module B1
 ./minios sync prodcons [-p producers] [-c consumers] [-b buffer-size] [-n items]   # provisional, see Module B2
+./minios sync philosophers [--mode naive|ordered|waiter] [-n philosophers] [-m meals]   # provisional, see Module B3
 ```
 
 The scheduling policy defaults to `fcfs`. The `-q` option (default `4`) is only accepted with `-a rr`.
@@ -57,11 +58,11 @@ Examples:
 | `src/main.c` | Command table: dispatches `minios <command> ...` to its module and prints the top-level usage line |
 | `src/common/` | Course-wide limits (64 threads, 30 s) and shared helpers: integer parsing, monotonic clock, sleep |
 | `src/sched/` | Module A (CPU scheduling); `cli.c` parses the `sched` options |
-| `src/sync/` | Module B (synchronization): `cli.c` parses `sync` options, `counter.c` is B1, `csem.[ch]` is the custom semaphore, `prodcons.c` is B2 |
+| `src/sync/` | Module B (synchronization): `cli.c` parses `sync` options, `counter.c` is B1, `csem.[ch]` is the custom semaphore, `prodcons.c` is B2, `philosophers.c` is B3 |
 | `src/deadlock/` | Module C (Milestone 2, planned) |
 | `tests/` | Test scripts, unit tests, input fixtures and hand-computed expected outputs |
 | `docs/M2_PLAN.md` | Milestone 2 plan: architecture, dependencies, test strategy, open questions |
-| `docs/evidence/` | Recorded runs for the final report (B1 counter runs, TSan race experiment, B2 buffer-1 test) |
+| `docs/evidence/` | Recorded runs for the final report (B1 counter runs, TSan race experiment, B2 buffer-1 test, B3 philosophers runs and TSan results) |
 
 ## Scheduling Rules
 
@@ -565,6 +566,235 @@ two producers, two consumers, 20 items. It contains:
 - the `PUT` and `TAKE` orders side by side (identical: FIFO);
 - the result of the test-suite log checker.
 
+## Module B3: Dining Philosophers
+
+> **Provisional interface.** As for B1 and B2, the syntax is an interim interface until §5 is
+> published, and it lives only in `src/sync/cli.c`. The central-waiter design of the waiter mode is
+> also a provisional design decision (see [The three modes](#the-three-modes)).
+
+```bash
+./minios sync philosophers [--mode naive|ordered|waiter] [-n philosophers] [-m meals]
+```
+
+| Option | Meaning | Default | Accepted values |
+|--------|---------|---------|-----------------|
+| `--mode` | `naive`, `ordered` or `waiter` | `ordered` | — |
+| `-n` | Philosophers (one real POSIX thread each) | `5` | 2–62 (62 philosophers + watchdog + main = 64 threads) |
+| `-m` | Meals per philosopher | `3` | 1–100 |
+
+Philosopher *p* sits between fork *p* (its left fork) and fork (*p* + 1) mod *n* (its right fork).
+Each fork is a `pthread_mutex_t`. Every philosopher repeats, for each meal:
+1. think (1 ms);
+2. become hungry;
+3. wait for and take its forks;
+4. eat (2 ms);
+5. put both forks down.
+
+Exit status: 0 when every philosopher ate all meals (`Result: VERIFIED`), 2 when the watchdog
+detects a deadlock, and 1 for invalid arguments and other errors (one stderr line).
+
+### The three modes
+
+| Mode | Fork acquisition | Deadlock? |
+|------|------------------|-----------|
+| `naive` | Left fork, then right fork | Yes: circular wait (exit status 2) |
+| `ordered` | Lower-numbered fork first (global resource ordering) | No |
+| `waiter` | Ask a central waiter for *both* forks. It reserves both at once or makes the philosopher wait holding nothing. Then lock both reserved forks without waiting | No |
+
+**Naive mode** demonstrates a real deadlock. If every philosopher holds its left fork, each one
+blocks forever on its right fork, which its neighbour holds. To make this interleaving reproducible,
+each philosopher waits after taking its left fork in its first meal (a start-up rendezvous on a
+condition variable) until all philosophers hold their left fork.
+- The rendezvous does not create the deadlock. It only makes the interleaving that leads to it
+  certain, instead of rare.
+- The deadlock itself is the threads blocked in `pthread_mutex_lock` on each other's forks.
+- The program never fakes the result: the watchdog report is a snapshot of who really holds and
+  waits for which fork.
+
+**Ordered mode** numbers the forks and always takes the lower-numbered fork first. For
+philosophers 0 … *n* − 2 that is the left fork; philosopher *n* − 1 takes fork 0 (its right fork)
+before fork *n* − 1.
+
+**Waiter mode** puts a central waiter in charge of fork allocation. The waiter is a mutex (the
+table's state lock) plus a condition variable, and it keeps a reservation table with one entry per
+fork. A hungry philosopher asks for its two forks together (`ASK`):
+- If both forks are unreserved, the waiter reserves **both in the same critical section** (`GRANT`).
+  No other request can see one fork reserved and the other not.
+- If either fork is reserved, the philosopher sleeps on the waiter's condition variable while
+  holding **no fork at all**. It is woken when forks are returned.
+- After the grant, the philosopher locks its two fork mutexes. They are reserved for it, so nobody
+  else can hold them. It uses `pthread_mutex_trylock`, which never waits. A trylock failure would
+  mean the waiter's bookkeeping is wrong and is reported as an invariant violation.
+- After eating, it unlocks both forks and then returns both reservations (`RETURN`), which wakes
+  the waiting philosophers.
+
+This is not a copy of ordered mode. The order in which the two forks are locked plays no role:
+locking a granted fork can never wait. Deadlock freedom comes from the waiter granting both forks
+together. The detailed course specification is not available, so this central-allocation design
+is our provisional interpretation of "waiter".
+
+### Coffman conditions
+
+A deadlock needs all four Coffman conditions at the same time:
+
+| Condition | Meaning | Here |
+|-----------|---------|------|
+| Mutual exclusion | A resource can be used by only one thread at a time | A fork is a mutex: one holder |
+| Hold and wait | A thread holds one resource while waiting for another | A philosopher holds one fork while waiting for the second |
+| No preemption | A resource cannot be taken away; only its holder releases it | Nobody can take a fork from a philosopher |
+| Circular wait | A cycle of threads, each waiting for a resource held by the next | P0 waits for P1's fork, P1 for P2's, …, P(n−1) for P0's |
+
+Removing any one condition makes deadlock impossible. The modes differ in which one they remove:
+
+- **Naive** allows all four. The watchdog report shows the circular wait.
+- **Ordered** keeps mutual exclusion, hold-and-wait and no preemption, but breaks **circular wait**.
+  - Every philosopher acquires forks in increasing number order.
+  - In a wait cycle, each thread would wait for a higher-numbered fork than one it already holds.
+    Following the cycle, fork numbers would strictly increase all the way around and return to the
+    start, which is impossible.
+  - So no cycle can ever form, whatever the timing.
+- **Waiter** keeps mutual exclusion and no preemption, but breaks **hold and wait**.
+  - A philosopher waits only for the grant, and while waiting it holds no fork.
+  - Once granted, it has both forks reserved and locks them without ever waiting. So no
+    philosopher ever holds one fork while waiting for another.
+  - Without hold-and-wait, there is no thread that holds something while blocked, so no wait-for
+    cycle can exist either. The independent log checker verifies that every `ASK` happens while
+    the philosopher holds no fork.
+
+### Watchdog and shutdown
+
+- A separate watchdog thread checks, on `CLOCK_MONOTONIC`, how long it has been since the last
+  philosopher state change. A state change is any logged event: think, hungry, wait, take, eat,
+  release, ask, grant, return, done.
+- It wakes on every state change and at least every 50 ms. After **2 seconds without progress**
+  it declares the run stalled.
+- The main thread then takes a snapshot under the state lock and prints, for every philosopher,
+  the forks it holds and the fork it waits for, plus the circular wait it finds in the wait-for
+  graph. The process then ends with **exit status 2**:
+
+```text
+$ ./minios sync philosophers --mode naive -n 5 -m 3
+Dining philosophers (naive): 5 philosophers, 3 meals each
+Events:
+     1      0.098 ms P0  THINK
+     ...
+    20      3.403 ms P3  TAKE    fork=3
+    21      3.404 ms P3  WAIT    fork=4
+    22      3.416 ms P4  WAIT    fork=0
+    23      3.426 ms P1  WAIT    fork=2
+    24      3.440 ms P0  WAIT    fork=1
+    25      3.444 ms P2  WAIT    fork=3
+Watchdog: no progress for 2011 ms (CLOCK_MONOTONIC), run stalled
+  P0 holds fork 0, waits for fork 1
+  P1 holds fork 1, waits for fork 2
+  P2 holds fork 2, waits for fork 3
+  P3 holds fork 3, waits for fork 4
+  P4 holds fork 4, waits for fork 0
+Circular wait: P0 -> P1 -> P2 -> P3 -> P4 -> P0
+Meals eaten before the stall: 0 of 15
+Result: DEADLOCK
+```
+
+and `philosophers: deadlock detected by the watchdog` on stderr.
+
+**Why the process ends instead of joining the threads.** Deadlocked philosophers are blocked inside
+`pthread_mutex_lock`, and no valid pthread operation can release them:
+- unlocking a mutex from a thread that does not own it is undefined behaviour;
+- `pthread_mutex_lock` is not a cancellation point.
+
+So the program does not try. The report is built only from data protected by the state lock, and
+philosophers never hold that lock while blocked on a fork. After the report, stdout and stderr are
+flushed and the process ends with `_Exit(2)`, which lets the operating system reclaim the blocked
+threads and their memory.
+
+The other stop paths:
+- **Safe modes and errors:** philosophers stop cooperatively. They check a stop flag before every
+  meal, and the waiter's condition variable is broadcast when the run stops. Then they are joined
+  and everything is freed.
+  - The time budget is 25 s (`SYNC_TIME_LIMIT_MS`). It is reported as
+    `philosophers: time limit exceeded (25000 ms)`, exit status 1.
+  - The slowest valid run (62 philosophers × 100 meals) takes under 1 s.
+- **Thread-creation failure:** the run stops the same way. In naive mode the start-up rendezvous is
+  cancelled, so philosophers that already hold their left fork put it down and exit.
+- **Error while threads are blocked:** if the time limit or another error hits while threads are
+  still blocked after a 1 s grace period, the error line is printed and the process ends with
+  exit status 1, never hanging.
+
+### Invariants and measurements
+
+Checked by the program under the state lock (a violation stops the run with an error):
+- **A fork is never held by two philosophers.** The owner table must say "free" when a mutex lock
+  returns. The owner entry is cleared before the mutex is unlocked.
+- **A philosopher eats only while it holds both of its forks.**
+- **Waiter mode:**
+  - a grant reserves two forks that were both unreserved;
+  - a fork is locked only by its grantee, and the trylock must succeed;
+  - only granted forks are returned;
+  - at most ⌊*n*/2⌋ grants exist at once.
+
+Checked after the run: every philosopher ate exactly `-m` meals, and the total equals *n* × *m*.
+
+**Maximum wait.** For each meal the program measures, on the monotonic clock:
+- start: the moment the philosopher becomes hungry, which is after thinking and before asking the
+  waiter or reaching for a fork;
+- end: the moment it holds both forks and starts eating.
+
+The difference includes the time spent waiting for the waiter's grant (waiter mode) and for each
+fork. The table shows the longest and the average of these waits per philosopher. Thinking and
+eating time are not part of the wait.
+
+The independent checker `tests/check-philosophers-log.awk` replays the printed event log and checks
+the same properties again, without trusting the program's summary. See [Module B3 tests](#module-b3-tests).
+
+### Deadlock freedom vs starvation freedom
+
+- **Deadlock freedom** means the system as a whole never gets stuck: some philosopher can always
+  make progress. Ordered and waiter modes guarantee this by construction (see above).
+- **Starvation freedom** is stronger: *every* philosopher eventually eats. A deadlock-free
+  system can still starve one philosopher. Its neighbours could keep winning the shared forks
+  forever while the system as a whole keeps progressing.
+- Neither mode here guarantees starvation freedom:
+  - pthread mutexes are not FIFO, so a released fork can go to any waiting thread;
+  - the central waiter has no queue. When forks are returned it wakes every waiting philosopher,
+    and whoever re-checks first and finds both forks free gets them. A philosopher between two
+    busy neighbours can be overtaken again and again.
+- The tests show that every philosopher finished its meals **in the runs that were made**. That
+  is evidence, not a proof. A finite number of passing runs cannot show that no philosopher can
+  ever be delayed without bound. A guarantee would need a fair policy, for example FIFO tickets
+  in the waiter, or not granting a fork that an older waiting request needs.
+
+### Fairness observations
+
+Recorded in `docs/evidence/b3-philosophers-runs.txt` (5 philosophers × 20 meals, three runs per mode):
+- **Ordered mode is asymmetric by position.** In all three runs, P0 and P4 had the two highest
+  average waits (2.5–3.4 ms; the others 1.8–2.6 ms). In two of the runs they also had the two
+  longest maximum waits (8.0–11.0 ms, against at most 6.5 ms for the others). Both take fork 0
+  first, so they compete for the same first fork.
+- **The central waiter shows no fixed positional disadvantage.** The philosopher with the longest
+  maximum wait changes from run to run (P3, P0, P3). Its maximum waits are not smaller, though
+  (3.3–13.7 ms): without a queue, a hungry philosopher can be overtaken several times in a row
+  by its neighbours.
+- **Total waiting is similar** (2.3–2.6 ms average per run in both modes). At most 2 of 5
+  philosophers ate at once, which is the maximum possible, and the waiter granted at most
+  2 fork pairs at once.
+- **No philosopher starved in any recorded run.** With 62 philosophers the spread of maximum waits
+  grows (up to about 14–15 ms in both modes), but all meals were eaten.
+
+### ThreadSanitizer
+
+Both safe modes run under `make tsan` with **every** TSan check on, the lock-order
+(potential-deadlock) detector included, and with no suppressions:
+- **Ordered mode:** the lock order is always lower fork, then higher fork, so the lock-order graph
+  has no cycle.
+- **Waiter mode:**
+  - the reservation is done under one mutex;
+  - the reserved forks are then taken with `pthread_mutex_trylock`, which cannot wait and so
+    cannot take part in a lock-order cycle;
+  - there is no data race, because every shared field is protected by the state lock.
+- Repeated runs (6 each, 2–9 philosophers) produced no TSan report in either mode
+  (`docs/evidence/b3-philosophers-tsan.txt`).
+- The naive mode is not run under TSan, because it deadlocks by design.
+
 ## Testing
 
 ### Running the tests
@@ -573,7 +803,7 @@ two producers, two consumers, 20 items. It contains:
 make test        # build ./minios and the unit tests, then run every test
 make asan        # same tests with AddressSanitizer + UndefinedBehaviorSanitizer
 make tsan        # synchronized (safe) modes under ThreadSanitizer; any report fails
-make tsan-race   # controlled experiment: TSan must detect the unsafe counter's data race
+make tsan-race   # controlled experiment: the unsafe counter's data race (plus clean philosopher modes)
 ```
 
 - All targets build what they need, so they also work right after `make clean` or a fresh clone.
@@ -581,8 +811,8 @@ make tsan-race   # controlled experiment: TSan must detect the unsafe counter's 
   If any test fails, the command exits with a non-zero status.
 - `make test` runs four suites:
   - `tests/run-sched-tests.sh` (Module A, 99 tests);
-  - `tests/run-sync-tests.sh` (Module B, 63 tests, see [Module B1 tests](#module-b1-tests) and
-    [Module B2 tests](#module-b2-tests));
+  - `tests/run-sync-tests.sh` (Module B, 90 tests, see [Module B1 tests](#module-b1-tests),
+    [Module B2 tests](#module-b2-tests) and [Module B3 tests](#module-b3-tests));
   - `tests/test_common.c` (19 checks);
   - `tests/test_csem.c` (semaphore unit test, 23 checks).
 - The Module A suite has 99 tests:
@@ -599,7 +829,7 @@ make tsan-race   # controlled experiment: TSan must detect the unsafe counter's 
 - Every command must also finish within 30 seconds, or the test fails.
 - `make asan` runs the same tests except the `ulimit -v` ones: AddressSanitizer reserves a huge amount
   of virtual memory and cannot start under `ulimit -v`. It also skips the B1/B2 time-limit tests,
-  which need the separate 200 ms build. So `make asan` reports 98 (Module A), 59 (Module B), 19 and 23 tests.
+  which need the separate 200 ms build. So `make asan` reports 98 (Module A), 82 (Module B), 19 and 23 tests.
 - `make asan` builds separate binaries under `build/` (`build/minios-asan`, `build/test_parser-asan`).
   The normal `./minios` is neither replaced nor rebuilt.
   Any sanitizer report (memory error, leak or undefined behavior) makes the affected test fail.
@@ -607,8 +837,10 @@ make tsan-race   # controlled experiment: TSan must detect the unsafe counter's 
 - `make tsan` runs, against `build/minios-tsan`:
   - the threaded common-helper test (19 checks);
   - the semaphore unit test (23 checks);
-  - the Module B suite in safe-only mode (56 tests): every safe counter case, every
-    producer–consumer case and every error case, but no unsafe run.
+  - the Module B suite in safe-only mode (77 tests): every safe counter case, every
+    producer–consumer case, every ordered and waiter philosophers case and every error case, but
+    no unsafe counter run and no naive (deadlocking) philosophers run. Every TSan check is on,
+    including the lock-order (potential deadlock) detector, and nothing is suppressed.
   Any TSan report makes a test fail. See [ThreadSanitizer on WSL2](#threadsanitizer-on-wsl2).
 - Temporary files go into a private `mktemp -d` directory that is removed when the run ends.
 - `make clean` removes `./minios` and `build/`.
@@ -705,6 +937,61 @@ With a buffer of one slot, removing the mutex causes no race, and TSan correctly
 The two semaphores already let only one thread at a time touch the buffer. The race appears only
 when several slots let several producers in at once.
 
+### Module B3 tests
+
+As with B2, no fixed event order is required. Every run's output is replayed by an independent
+checker, `tests/check-philosophers-log.awk`, which checks:
+- **Fork ownership:** a fork is taken only when it is free and only if it is the philosopher's left
+  or right fork. In naive and ordered mode the `TAKE` must follow a `WAIT` for that fork; in waiter
+  mode it must follow a `GRANT` that covers it. A fork is released only by its holder. So no fork
+  is ever held by two philosophers.
+- **Acquisition order per mode:** ordered takes the lower number first; naive and waiter take the
+  left fork first.
+- **Eating:** `EAT` only while holding both forks, with meals numbered 1, 2, … per philosopher.
+- **Central waiter:**
+  - the philosopher `ASK`s for its own two forks **while holding no fork** (no hold-and-wait);
+  - a `GRANT` reserves both forks together, and only when neither is reserved;
+  - forks are never `WAIT`ed for in waiter mode;
+  - a `RETURN` comes only after both forks were released;
+  - at most ⌊*n*/2⌋ grants exist at once, and all are returned at the end.
+- **Successful runs:** every philosopher ate *m* meals and logged `DONE`, and all forks are free
+  at the end. The table, the total, the "most eating at once" count and the grant count match the
+  replay.
+- **Deadlocked runs:** for every philosopher, the watchdog report lists exactly the forks it holds
+  and the fork it waits for in the replayed log. The reported circular wait must follow real
+  "waits for a fork held by" edges and close.
+
+Cases:
+- **Naive** (`-n 5` and `-n 2`, normal and ASan builds):
+  - the run ends after the 2 s watchdog (2–6 s wall time) with exit status 2 and exactly
+    `philosophers: deadlock detected by the watchdog` on stderr;
+  - every philosopher holds its left fork and waits for its right one;
+  - the cycle has length *n*.
+- **Ordered:** 5 × 3, 2 × 1, 7 × 10 and 62 × 5 (62 philosophers + watchdog + main = 64 threads),
+  plus the defaults.
+- **Waiter:** 5 × 3; 2 × 5 (both philosophers need both forks, so they eat strictly in turn);
+  9 × 4; and 62 × 5 (up to 31 grants at once).
+- **Invalid invocations (12):** philosopher count 1, 63 or non-numeric; meal count 0, 101 or
+  negative; an unknown mode; a missing value; an unknown option or extra argument.
+- **Thread creation failure** under `ulimit -v 30000`, in ordered and naive mode. In naive mode the
+  philosophers already holding their left fork at the rendezvous must be released. Either way: one
+  error line within 5 s, no deadlock.
+- **Time limit** (`build/minios-timelimit`, 200 ms):
+  - ordered 62 × 100 (about 0.6 s normally): the philosophers stop and are joined;
+  - naive: the deadline comes before the 2 s watchdog while the threads are blocked, and the
+    process still ends with `philosophers: time limit exceeded (200 ms)` and exit status 1.
+
+Checking that the tests catch real bugs:
+
+| Injected bug | Detected by |
+|--------------|-------------|
+| Ordered mode takes the left fork first (no ordering) | Checker: `P4 took fork 4 first, expected 0 (ordered)` |
+| A fork is "taken" without locking its mutex | Program invariant, 3 of 3 runs: `a fork is held by two philosophers` |
+| Waiter checks only the left fork before granting | Program invariants, 3 of 3 runs: `a granted fork was busy` or `more grants than fork pairs` |
+| Log with a `GRANT` the philosopher never asked for, overlapping a neighbour's grant | Checker: `P1 granted forks without asking` |
+| Watchdog report line altered (`waits for no fork`) | Checker: report differs from the replayed holds/waits |
+| Reported cycle altered (`P0 -> P2 -> P0`) | Checker: `P0 does not wait for a fork held by P2` |
+
 ### ThreadSanitizer on WSL2
 
 On Ubuntu 24.04 under WSL2 (kernel 6.6), GCC 13's TSan runtime usually fails to start with
@@ -722,13 +1009,16 @@ cannot handle the kernel's high-entropy address-space layout randomization (ASLR
 - `TSAN_OPTIONS=halt_on_error=1:exitcode=66` makes the first report end the run with status 66.
   The test scripts also fail on any `ThreadSanitizer` line in stderr.
 
-`make tsan` covers only the synchronized modes. The deliberate race of the unsafe mode is checked
-separately by `make tsan-race` (`tests/tsan-race-experiment.sh`):
-1. **Control:** safe mode under TSan must give no report and `Result: CORRECT`.
-2. **Experiment:** unsafe mode under TSan must be reported as
+`make tsan` covers only the synchronized modes. The deliberate race of the unsafe counter mode is
+checked separately by `make tsan-race` (`tests/tsan-race-experiment.sh`), next to the
+deadlock-free philosopher modes for contrast:
+1. **Control:** counter safe mode under TSan must give no report and `Result: CORRECT`.
+2. **Experiment:** counter unsafe mode under TSan must be reported as
    `WARNING: ThreadSanitizer: data race` in `counter_worker` (`src/sync/counter.c`), with exit status 66.
+3. **Ordered philosophers**, every check on: no TSan report at all.
+4. **Waiter philosophers**, every check on: no TSan report at all.
 
-The experiment fails if TSan does not detect the race. A full report is recorded in
+Each experiment fails if TSan does not report what is expected or reports anything else. A full report is recorded in
 `docs/evidence/b1-tsan-race.txt`. It shows the read at `counter.c:127` and the write at
 `counter.c:128`, the two lines of the unsynchronized load/store.
 
@@ -996,7 +1286,9 @@ The course guide does not fix these points. Each one is documented in the sectio
     Makefile module layout, `make tsan`. See `docs/M2_PLAN.md`.
   - B1 (shared counter, safe and unsafe modes) is done, with a provisional command syntax.
   - B2 (custom semaphore `csem_t`, producer–consumer) is done, with a provisional command syntax.
-  - B3, B4, Module C and the variant generator are not implemented yet.
+  - B3 (dining philosophers: naive with watchdog, ordered, waiter) is done, with a provisional
+    command syntax.
+  - B4, Module C and the variant generator are not implemented yet.
 - Module D and the capstone: not started.
 
 ## Student Information

@@ -4,7 +4,9 @@ Status:
 - **Stage 1 (architecture and infrastructure): done.**
 - **B1 (shared counter): done**, with a *provisional* command syntax.
 - **B2 (custom semaphore `csem_t`, producer–consumer): done**, with a *provisional* command syntax.
-- B3, B4, Module C and the variant generator: not implemented yet. The variant generator is
+- **B3 (dining philosophers: naive with watchdog, ordered, waiter): done**, with a *provisional*
+  command syntax.
+- B4, Module C and the variant generator: not implemented yet. The variant generator is
   postponed until the exact algorithm of §8 is available.
 
 The detailed course specification for §5, §6 and §8 is still not available. The requirements
@@ -18,7 +20,7 @@ see [Open questions](#open-questions).
 |------|------|-------------|
 | Module B | B1 | Shared counter, mutex-protected and unsafe modes (**done**) |
 | Module B | B2 | Custom counting semaphore `csem_t` and Producer–Consumer on top of it (**done**) |
-| Module B | B3 | Dining Philosophers: naive, resource ordering, waiter |
+| Module B | B3 | Dining Philosophers: naive, resource ordering, waiter (**done**) |
 | Module B | B4 | Sleeping Barber (assigned variant, v = 12) |
 | Module C | Banker | Banker's Algorithm (safety check, resource requests) |
 | Module C | Detection | Deadlock detection and recovery |
@@ -44,7 +46,7 @@ These points are confirmed and are no longer open questions:
 |------|-------------|
 | B1 | Real pthreads; a mutex-protected mode and an unprotected mode with a deliberate data race. Expected count, actual count and elapsed time are reported (implemented) |
 | B2 | `csem_t` is built from a **mutex and a condition variable** (implemented). The instructor's required test is buffer size 1, two producers, two consumers, with exactly-once checked by comparing all item IDs in the producer and consumer logs (implemented; evidence in `docs/evidence/b2-prodcons-buffer1-p2-c2.txt`) |
-| B3 | Naive mode needs a **watchdog**: after **2 seconds without progress** it prints the forks each philosopher holds and the fork it is waiting for, then ends with **exit status 2** |
+| B3 | Naive mode needs a **watchdog**: after **2 seconds without progress** it prints the forks each philosopher holds and the fork it is waiting for, then ends with **exit status 2** (implemented; evidence in `docs/evidence/b3-philosophers-runs.txt`) |
 | B4 | Must use `csem_t`, **seeded sleeps**, **event logs** and **invariant assertions**, and must end with a final **`VERIFIED`** line |
 | Banker | When several processes can proceed, the one with the **smallest process number** is chosen |
 | Detection | Recovery picks the process holding the **fewest resource units**. On a tie, the **higher PID** is chosen |
@@ -74,6 +76,7 @@ status.
 ```text
 minios sync counter [--mode safe|unsafe] [-t threads] [-n increments]
 minios sync prodcons [-p producers] [-c consumers] [-b buffer-size] [-n items]
+minios sync philosophers [--mode naive|ordered|waiter] [-n philosophers] [-m meals]
 ```
 
 - This syntax is a stand-in until §5 defines the official one.
@@ -103,8 +106,7 @@ src/
 │   ├── counter.c       B1 shared counter                             (done)
 │   ├── csem.h/csem.c   csem_t (mutex + condition variable), reused by B4 (done)
 │   ├── prodcons.c      B2 Producer–Consumer                          (done)
-│   ├── watchdog.c      2 s no-progress watchdog for B3 (maybe common) (planned)
-│   ├── philosophers.c  B3 naive / ordered / waiter                   (planned)
+│   ├── philosophers.c  B3 naive / ordered / waiter + watchdog thread (done)
 │   └── barber.c        B4 Sleeping Barber                            (planned)
 ├── deadlock/           Module C
 │   ├── deadlock.h      entry point(s), matrices / state type         (planned)
@@ -130,7 +132,7 @@ src/
 | `make test` | `./minios`, `build/test_parser`, `build/test_common`, `build/test_csem`, `build/minios-timelimit` (200 ms sync budget) | sched suite, sync suite (with the time-limit tests), common and csem unit tests |
 | `make asan` | ASan/UBSan versions under `build/` | the same suites (without the `ulimit` and time-limit tests) |
 | `make tsan` | `build/minios-tsan`, `build/test_common-tsan`, `build/test_csem-tsan` | common and csem unit tests, and the sync suite with `SAFE_ONLY=1`, under TSan |
-| `make tsan-race` | `build/minios-tsan` | `tests/tsan-race-experiment.sh`: TSan **must** report the unsafe counter's race |
+| `make tsan-race` | `build/minios-tsan` | `tests/tsan-race-experiment.sh`: TSan **must** report the unsafe counter's race; ordered and waiter philosophers must be clean (shown for contrast) |
 | `make clean` | — | removes `./minios` and `build/` |
 
 ## Common helpers: what was added and why
@@ -146,7 +148,7 @@ The rule: add only what every M2 module needs *regardless of how the specificati
 | Sleeping | **Added** `util_sleep_ms()` | B3/B4 delays (B4: seeded sleeps) |
 | Error reporting | **Not added** | The one-line `fprintf(stderr, ...); return 1;` convention is enough |
 | Safe memory | **Not added** | Allocations are checked where they happen; `calloc` checks size overflow |
-| Watchdog | **Planned with B3** | Behaviour is now known (2 s without progress → print held/wanted forks → exit 2). See below |
+| Watchdog | **Implemented in B3** (`philosophers.c`) | 2 s without progress → print held/wanted forks → exit 2. Kept local; it moves to a shared module only if B4 needs it |
 | Seeded random numbers | **Planned with B4** for sleeps; generator PRNG **postponed** | B4 needs reproducible sleeps. The variant generator's PRNG must follow §8 exactly, so the two may be different generators |
 
 ### B1 design summary
@@ -186,20 +188,43 @@ The rule: add only what every M2 module needs *regardless of how the specificati
 - **Test oracle:** `tests/check-prodcons-log.awk` replays the printed log independently of the
   program (exactly-once by ID, FIFO, slots, counts, work split, summary).
 
-### Watchdog design notes (B3)
+### B3 design summary (watchdog included)
 
-- The watchdog must detect **no progress for 2 seconds** (for example, no philosopher started or
-  finished a meal). It then prints, for every philosopher, the fork(s) it holds and the fork it is
-  waiting for, and the process ends with **exit status 2**.
-- A deadlocked thread blocked in `pthread_mutex_lock` cannot poll a flag and cannot be cancelled
-  safely. So the watchdog cannot wait for the workers to finish; it has to end the process itself.
-- Plan: philosophers publish their state (holding / waiting) in a mutex-protected table and bump a
-  progress counter. The watchdog checks the counter with `util_monotonic_ns()` deadlines. Waits use
-  `pthread_cond_timedwait` with a `CLOCK_MONOTONIC` condattr, not the GNU-only `pthread_timedjoin_np`.
-- Leaving the process while a worker might hold the stdio lock can hang `exit()`. Worker output
-  should therefore go through one logging lock that the watchdog also takes, or the watchdog writes
-  its report with `fflush` and ends with `_Exit(2)`. The exact form is decided with B3.
-- The watchdog counts against the thread budget: philosophers ≤ `MINIOS_MAX_WORKER_THREADS`.
+- **Forks and state:** forks are `pthread_mutex_t`. One `state_lock` protects:
+  - the fork owner table and what each philosopher waits for;
+  - the event log and the statistics;
+  - the time of the last state change.
+  A philosopher takes `state_lock` only for short updates, never while blocked on a fork.
+- **Modes:**
+  - naive: left, then right, with a first-meal start-up rendezvous that makes the circular wait
+    reproducible;
+  - ordered: lower-numbered fork first;
+  - waiter: a central waiter (state lock + `waiter_cond`) checks both forks together and
+    reserves both atomically, or the philosopher waits holding no fork; the reserved forks are
+    then locked with `pthread_mutex_trylock`, which never waits. This breaks hold-and-wait and is
+    a *provisional* interpretation of "waiter".
+- **Watchdog thread** (in `philosophers.c`, not a separate module; nothing else needs it yet):
+  - `pthread_cond_timedwait` on a `CLOCK_MONOTONIC` condition, every 50 ms and on every state change;
+  - a stall is **2 s without any logged state change**;
+  - the main thread then snapshots holds/waits and finds the circular wait in the wait-for graph,
+    and the CLI prints the report and ends with `_Exit(2)`.
+- **Blocked threads** are not joined. No valid pthread call releases a thread blocked in
+  `pthread_mutex_lock`. Workers never write to stdio, so ending the process cannot hang on a stdio
+  lock.
+- **Other stop paths:** safe modes and errors stop cooperatively (stop flag, `csem_close`), and
+  all threads are joined. Thread-creation failure cancels the naive rendezvous. An error while
+  threads are still blocked after a 1 s grace period ends the process with exit status 1.
+- **Thread budget:** philosophers ≤ 62, plus the watchdog and main = 64.
+- **Measurements:** meals per philosopher; maximum and average wait from hungry to holding both
+  forks (monotonic clock), waiter grant wait included.
+- **Invariants** (program and independent log checker):
+  - no fork with two holders;
+  - eating only with both forks;
+  - waiter: grants cover two unreserved forks, forks locked only by their grantee, ≤ ⌊n/2⌋ grants;
+  - all meals eaten.
+- **TSan:** ordered and waiter modes run with every TSan check on, the lock-order detector
+  included, and no suppressions. Ordered has an acyclic lock order; waiter takes its forks with
+  trylock after an atomic reservation, so there is neither a lock-order cycle nor a data race.
 
 ## Development order
 
@@ -207,14 +232,14 @@ The rule: add only what every M2 module needs *regardless of how the specificati
 common (done) ──┬── B1 counter (done)
                 ├── B2 csem_t (done) ── B2 Producer–Consumer (done)
                 │        └──────────── B4 Sleeping Barber (csem_t required)
-                ├── watchdog ───── B3 Dining Philosophers (naive mode: 2 s → exit 2)
+                ├── B3 Dining Philosophers + watchdog (done)
                 ├── Module C input parser ── Banker ── Detection / recovery
                 └── Variant generator (postponed: §8 PRNG and draw order unknown)
                       ├── --workload (presumably the Module A input format)
                       └── --refs (Module D page references, M3)
 ```
 
-Order: B1 (done) → B2 (done) → B3 (with the watchdog) → B4 → Banker →
+Order: B1 (done) → B2 (done) → B3 (done) → B4 → Banker →
 Detection/recovery → Variant generator once §8 is available. Module C does not depend on Module B
 and can move earlier if its specification arrives first.
 
@@ -238,14 +263,20 @@ Per area:
     2 consumers case runs three times. Other cases cover 1+1 threads, uneven splits, more threads
     than items, a buffer that never fills, 62 threads, invalid arguments, thread-creation failure
     and the time limit.
-  - B3 ordered / waiter: every philosopher finishes its meals, no deadlock, finishes in time.
-  - B3 naive: when it deadlocks, the watchdog report appears and the exit status is 2.
+  - B3 (done): the log replay checks fork ownership (never two holders), the acquisition order
+    per mode, eating with both forks, meals, and the waiter's grants (asked while holding nothing,
+    both forks reserved together). Naive: the watchdog report
+    must match the replayed holds/waits and name a real cycle, with exit status 2 after 2 s.
+    Ordered and waiter: all meals eaten (2–62 philosophers). Plus invalid arguments,
+    thread-creation failure and the time limit (also while threads are blocked).
   - B4: the `VERIFIED` line; served + turned away = customers; waiting customers never exceed the
     chairs (checked by the program's own assertions and by the test).
 - **ThreadSanitizer:** `make tsan` runs safe modes only, and any report fails. Intentionally racy or
-  deadlocking modes get separate experiments, like `make tsan-race` for B1.
+  deadlocking modes are kept out: the B1 race has its own experiment (`make tsan-race`), and the
+  naive philosophers are never run under TSan.
 - **Evidence:** recorded runs for the final report go to `docs/evidence/`
-  (B1: `b1-counter-runs.txt`, `b1-tsan-race.txt`; B2: `b2-prodcons-buffer1-p2-c2.txt`).
+  (B1: `b1-counter-runs.txt`, `b1-tsan-race.txt`; B2: `b2-prodcons-buffer1-p2-c2.txt`;
+  B3: `b3-philosophers-runs.txt`, `b3-philosophers-tsan.txt`).
 
 ### ThreadSanitizer in this environment
 
@@ -287,10 +318,15 @@ These still need the §5, §6 and §8 specification. None of them is guessed in 
 - Whether items are counted in total (current) or per producer.
 
 **B3 – Dining Philosophers**
-- Number of philosophers, meals and think/eat durations.
-- The exact format of the watchdog report (held/wanted forks). The trigger (2 s without progress)
-  and the exit status (2) are fixed.
-- The meaning of "waiter": an arbitrator granting both forks, or a seat limit of N−1.
+- Official option names and defaults, and the think/eat durations (currently fixed at 1 ms / 2 ms).
+- The exact format of the watchdog report. Ours lists, per philosopher, the held forks and the
+  awaited fork, plus the circular wait. The trigger (2 s without progress) and the exit status (2)
+  are implemented as required.
+- The meaning of "waiter". Implemented (provisional): a central waiter that grants both forks
+  atomically (breaks hold-and-wait). Another common reading is an *n* − 1 seat limit.
+- Whether the naive mode may use the start-up rendezvous that makes the deadlock reproducible,
+  or should be left to chance.
+- Whether the waiter should serve requests in FIFO order (starvation freedom); it currently does not.
 
 **B4 – Sleeping Barber**
 - Number of chairs and customers.
