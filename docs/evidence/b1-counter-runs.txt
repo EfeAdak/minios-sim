@@ -1,0 +1,113 @@
+B1 shared counter: 5 safe and 5 unsafe runs with the same parameters
+======================================================================
+Date:        2026-12-12 16:13 +0300
+Commit:      8ba1457 + uncommitted B1 changes
+System:      Ubuntu 24.04.1 LTS, WSL2 kernel 6.6.87.2-microsoft-standard-WSL2, 20 logical CPUs
+Compiler:    gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+Build:       make (gcc -std=c11 -Wall -Wextra -pthread, no -O flag, normal build, no sanitizer)
+Parameters:  4 threads x 1000000 increments (the defaults), expected count 4000000
+
+Commands:
+  for i in 1 2 3 4 5; do ./minios sync counter --mode safe -t 4 -n 1000000; done
+  for i in 1 2 3 4 5; do ./minios sync counter --mode unsafe -t 4 -n 1000000; done
+
+---- safe run 1 ----
+Shared counter (safe: pthread mutex)
+Threads: 4
+Increments per thread: 1000000
+Expected count: 4000000
+Actual count: 4000000
+Lost updates: 0
+Elapsed time: 166.681 ms
+Result: CORRECT
+(exit status 0)
+---- safe run 2 ----
+Shared counter (safe: pthread mutex)
+Threads: 4
+Increments per thread: 1000000
+Expected count: 4000000
+Actual count: 4000000
+Lost updates: 0
+Elapsed time: 161.116 ms
+Result: CORRECT
+(exit status 0)
+---- safe run 3 ----
+Shared counter (safe: pthread mutex)
+Threads: 4
+Increments per thread: 1000000
+Expected count: 4000000
+Actual count: 4000000
+Lost updates: 0
+Elapsed time: 155.019 ms
+Result: CORRECT
+(exit status 0)
+---- safe run 4 ----
+Shared counter (safe: pthread mutex)
+Threads: 4
+Increments per thread: 1000000
+Expected count: 4000000
+Actual count: 4000000
+Lost updates: 0
+Elapsed time: 150.421 ms
+Result: CORRECT
+(exit status 0)
+---- safe run 5 ----
+Shared counter (safe: pthread mutex)
+Threads: 4
+Increments per thread: 1000000
+Expected count: 4000000
+Actual count: 4000000
+Lost updates: 0
+Elapsed time: 158.814 ms
+Result: CORRECT
+(exit status 0)
+---- unsafe run 1 ----
+Shared counter (unsafe: no synchronization)
+Threads: 4
+Increments per thread: 1000000
+Expected count: 4000000
+Actual count: 1301545
+Lost updates: 2698455
+Elapsed time: 4.513 ms
+Result: LOST UPDATES
+(exit status 0)
+---- unsafe run 2 ----
+Shared counter (unsafe: no synchronization)
+Threads: 4
+Increments per thread: 1000000
+Expected count: 4000000
+Actual count: 1059382
+Lost updates: 2940618
+Elapsed time: 4.402 ms
+Result: LOST UPDATES
+(exit status 0)
+---- unsafe run 3 ----
+Shared counter (unsafe: no synchronization)
+Threads: 4
+Increments per thread: 1000000
+Expected count: 4000000
+Actual count: 1193426
+Lost updates: 2806574
+Elapsed time: 4.213 ms
+Result: LOST UPDATES
+(exit status 0)
+---- unsafe run 4 ----
+Shared counter (unsafe: no synchronization)
+Threads: 4
+Increments per thread: 1000000
+Expected count: 4000000
+Actual count: 1492885
+Lost updates: 2507115
+Elapsed time: 3.930 ms
+Result: LOST UPDATES
+(exit status 0)
+---- unsafe run 5 ----
+Shared counter (unsafe: no synchronization)
+Threads: 4
+Increments per thread: 1000000
+Expected count: 4000000
+Actual count: 1195845
+Lost updates: 2804155
+Elapsed time: 4.840 ms
+Result: LOST UPDATES
+(exit status 0)

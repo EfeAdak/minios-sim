@@ -10,11 +10,11 @@ TARGET = minios
 # and its headers to HDR; every target below picks them up.
 COMMON_SRC = src/common/util.c
 SCHED_SRC = src/sched/cli.c src/sched/parser.c src/sched/simulator.c src/sched/policies.c src/sched/trace.c src/sched/csv.c src/sched/compare.c
-SYNC_SRC =
+SYNC_SRC = src/sync/cli.c src/sync/counter.c
 DEADLOCK_SRC =
 
 SRC = src/main.c $(COMMON_SRC) $(SCHED_SRC) $(SYNC_SRC) $(DEADLOCK_SRC)
-HDR = src/common/util.h src/sched/sched.h src/sched/trace.h
+HDR = src/common/util.h src/sched/sched.h src/sched/trace.h src/sync/sync.h
 
 # Test and sanitizer binaries live in build/ so they never replace ./minios.
 BUILD = build
@@ -25,9 +25,12 @@ SAN_ENV = SANITIZER=1 ASAN_OPTIONS=detect_leaks=1:exitcode=86 UBSAN_OPTIONS=prin
 TSANFLAGS = -g -O1 -fsanitize=thread
 # GCC 13's ThreadSanitizer runtime fails to start under the high-entropy
 # ASLR of the WSL2 6.x kernel ("FATAL: ThreadSanitizer: unexpected memory
-# mapping"). `setarch -R` turns ASLR off for the test process only; no
-# system setting is changed.
-TSAN_RUN = TSAN_OPTIONS=halt_on_error=1:exitcode=66 setarch $$(uname -m) -R
+# mapping"). `setarch -R` turns ASLR off for the launched test process and
+# its children only; no system setting is changed. Where TSan starts
+# normally, run plain TSan with:  make tsan TSAN_LAUNCH=
+# A TSan start-up failure or report always makes the tests fail.
+TSAN_LAUNCH = setarch $$(uname -m) -R
+TSAN_RUN = TSAN_OPTIONS=halt_on_error=1:exitcode=66 $(TSAN_LAUNCH)
 
 all: $(TARGET)
 
@@ -41,6 +44,11 @@ $(BUILD)/test_parser: $(PARSER_SRC) $(HDR)
 $(BUILD)/test_common: $(COMMON_TEST_SRC) $(HDR)
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) -Isrc/common $(COMMON_TEST_SRC) -o $@ $(LDLIBS)
+
+# Same program with a 200 ms sync time budget, to test the time-limit stop.
+$(BUILD)/minios-timelimit: $(SRC) $(HDR)
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) -DSYNC_TIME_LIMIT_MS=200 $(SRC) -o $@ $(LDLIBS)
 
 $(BUILD)/minios-asan: $(SRC) $(HDR)
 	@mkdir -p $(BUILD)
@@ -62,22 +70,28 @@ $(BUILD)/test_common-tsan: $(COMMON_TEST_SRC) $(HDR)
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(TSANFLAGS) -Isrc/common $(COMMON_TEST_SRC) -o $@ $(LDLIBS)
 
-test: $(TARGET) $(BUILD)/test_parser $(BUILD)/test_common
+test: $(TARGET) $(BUILD)/test_parser $(BUILD)/test_common $(BUILD)/minios-timelimit
 	MINIOS=./$(TARGET) TEST_PARSER=$(BUILD)/test_parser bash tests/run-sched-tests.sh
+	MINIOS=./$(TARGET) TIMELIMIT_MINIOS=$(BUILD)/minios-timelimit bash tests/run-sync-tests.sh
 	$(BUILD)/test_common
 
 asan: $(BUILD)/minios-asan $(BUILD)/test_parser-asan $(BUILD)/test_common-asan
 	$(SAN_ENV) MINIOS=$(BUILD)/minios-asan TEST_PARSER=$(BUILD)/test_parser-asan bash tests/run-sched-tests.sh
+	$(SAN_ENV) MINIOS=$(BUILD)/minios-asan bash tests/run-sync-tests.sh
 	$(SAN_ENV) $(BUILD)/test_common-asan
 
-# Threaded code must pass ThreadSanitizer. Until the sync modules exist this
-# runs the threaded common test; build/minios-tsan is built so the whole
-# program is known to compile cleanly with -fsanitize=thread.
+# ThreadSanitizer, safe (synchronized) modes only: any report fails.
 tsan: $(BUILD)/minios-tsan $(BUILD)/test_common-tsan
 	$(TSAN_RUN) $(BUILD)/test_common-tsan
+	SANITIZER=1 SAFE_ONLY=1 MINIOS=$(BUILD)/minios-tsan $(TSAN_RUN) bash tests/run-sync-tests.sh
+
+# Controlled experiment, separate from the clean suite: TSan must detect
+# the deliberate data race of the unsafe counter mode.
+tsan-race: $(BUILD)/minios-tsan
+	MINIOS=$(BUILD)/minios-tsan $(TSAN_LAUNCH) bash tests/tsan-race-experiment.sh
 
 clean:
 	rm -f $(TARGET)
 	rm -rf $(BUILD)
 
-.PHONY: all test asan tsan clean
+.PHONY: all test asan tsan tsan-race clean

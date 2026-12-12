@@ -25,6 +25,7 @@ MiniOS-Sim is a command-line operating systems simulator developed in C11 for th
 make
 ./minios sched [-a fcfs|sjf|srtf|priority|rr] [-q quantum] [-c cs-cost] [--trace | --csv] <input-file>
 ./minios sched --compare [-q quantum] [-c cs-cost] <input-file>
+./minios sync counter [--mode safe|unsafe] [-t threads] [-n increments]   # provisional, see Module B1
 ```
 
 The scheduling policy defaults to `fcfs`. The `-q` option (default `4`) is only accepted with `-a rr`.
@@ -55,9 +56,11 @@ Examples:
 | `src/main.c` | Command table: dispatches `minios <command> ...` to its module and prints the top-level usage line |
 | `src/common/` | Course-wide limits (64 threads, 30 s) and shared helpers: integer parsing, monotonic clock, sleep |
 | `src/sched/` | Module A (CPU scheduling); `cli.c` parses the `sched` options |
-| `src/sync/`, `src/deadlock/` | Modules B and C (Milestone 2, planned) |
+| `src/sync/` | Module B (synchronization): `cli.c` parses `sync` options, `counter.c` is B1 |
+| `src/deadlock/` | Module C (Milestone 2, planned) |
 | `tests/` | Test scripts, unit tests, input fixtures and hand-computed expected outputs |
 | `docs/M2_PLAN.md` | Milestone 2 plan: architecture, dependencies, test strategy, open questions |
+| `docs/evidence/` | Recorded runs for the final report (B1 counter runs, TSan race experiment) |
 
 ## Scheduling Rules
 
@@ -307,20 +310,152 @@ P2 1 1 1
 Bursts alternate between CPU and I/O and must start and end with a CPU burst (odd count).
 For example, `P1 0 3 2 2 1` arrives at time 0 with priority 3 and runs CPU 2, I/O 2, CPU 1.
 
+## Module B1: Shared Counter
+
+> **Provisional interface.** The course specification for Module B (§5) is not available yet, so the
+> syntax below is a minimal interim interface. It lives only in `src/sync/cli.c` and will be adapted
+> once the official syntax is published. The counter logic in `src/sync/counter.c` does not depend on it.
+
+```bash
+./minios sync counter [--mode safe|unsafe] [-t threads] [-n increments]
+```
+
+| Option | Meaning | Default | Accepted values |
+|--------|---------|---------|-----------------|
+| `--mode safe` | Every increment is done while holding a pthread mutex | yes | — |
+| `--mode unsafe` | No synchronization: a deliberate data race | — | — |
+| `-t` | Number of worker threads (real POSIX threads) | `4` | 1–62 |
+| `-n` | Increments per thread | `1000000` | 1–2147483647, and threads × increments ≤ 100,000,000 |
+
+Each worker adds 1 to one shared counter `n` times. Example outputs, taken from
+`docs/evidence/b1-counter-runs.txt`:
+
+```text
+$ ./minios sync counter --mode safe -t 4 -n 1000000
+Shared counter (safe: pthread mutex)
+Threads: 4
+Increments per thread: 1000000
+Expected count: 4000000
+Actual count: 4000000
+Lost updates: 0
+Elapsed time: 166.681 ms
+Result: CORRECT
+
+$ ./minios sync counter --mode unsafe -t 4 -n 1000000
+Shared counter (unsafe: no synchronization)
+Threads: 4
+Increments per thread: 1000000
+Expected count: 4000000
+Actual count: 1301545
+Lost updates: 2698455
+Elapsed time: 4.513 ms
+Result: LOST UPDATES
+```
+
+- **Expected count** is threads × increments. **Actual count** is the final counter value.
+  **Lost updates** is Expected − Actual.
+- **Elapsed time** comes from the monotonic clock (`util_monotonic_ns`). It runs from the moment
+  all workers are released together until the last one has been joined. The workers wait at a start
+  gate (mutex + condition variable) until every thread exists, so thread creation is not measured.
+- **Exit status** is 0 for a completed run in either mode. In unsafe mode, lost updates are the
+  expected demonstration, not an error. A safe run with lost updates would mean a broken
+  implementation: the report is printed, `counter: safe mode lost updates` goes to stderr, and the
+  exit status is 1.
+- Invalid arguments produce exactly one stderr line, empty stdout and exit status 1, as in Module A.
+
+### Lost updates and how the mutex prevents them
+
+`counter++` looks like one operation, but the CPU performs it in three steps: **load** the value
+into a register, **add** 1, **store** it back. Without synchronization, two threads can interleave
+these steps:
+
+| Step | Thread A | Thread B | Counter in memory |
+|------|----------|----------|-------------------|
+| 1 | load 41 | | 41 |
+| 2 | | load 41 | 41 |
+| 3 | add 1 → 42 | | 41 |
+| 4 | | add 1 → 42 | 41 |
+| 5 | store 42 | | 42 |
+| 6 | | store 42 | 42 |
+
+Two increments ran, but the counter grew by only 1. Thread B's store overwrote Thread A's
+result, so one update was **lost**. Unsafe mode performs exactly this load/add/store without any
+lock. The counter is `volatile` so that every load and store really goes to memory, but
+`volatile` does not make the operation atomic.
+
+- How many updates are lost depends on how the operating system places the threads on CPU cores,
+  and on how the cache line holding the counter moves between cores. It changes from run to run.
+- A run can even be correct, for example with one thread, or with few increments so that the
+  threads barely overlap in time.
+- The program adds no sleeps, yields or other tricks to provoke the race. The tests therefore never
+  require lost updates; they only check that the report is consistent.
+- In C11 terms, unsynchronized concurrent access to the same object, with at least one write, is a
+  **data race** and undefined behaviour. Unsafe mode exists only to demonstrate it, and
+  ThreadSanitizer reports it (`make tsan-race`).
+
+In safe mode each increment is a **critical section**: `pthread_mutex_lock`, then load/add/store,
+then `pthread_mutex_unlock`.
+- **Mutual exclusion:** at most one thread can hold the mutex, so the steps of two increments can
+  never interleave as in the table above. Each increment starts from the value the previous one stored.
+- **Visibility:** unlocking the mutex and then locking it in another thread orders the two critical
+  sections (*happens-before*). The next thread is therefore guaranteed to see the previous store,
+  not a stale value.
+- **Result:** actual == expected on every run, with any number of threads.
+- **Cost:** the increments are serialized, and the threads contend for the mutex. In the recorded
+  runs, safe mode takes 150–167 ms while unsafe mode takes 4–5 ms for the same 4 million increments.
+
+### Recorded runs
+
+`docs/evidence/b1-counter-runs.txt` has five safe and five unsafe runs with the same parameters
+(4 threads × 1,000,000, normal build, Ubuntu 24.04 on WSL2, 20 logical CPUs):
+
+| Run | Safe actual | Safe time | Unsafe actual | Unsafe lost updates | Unsafe time |
+|-----|-------------|-----------|---------------|---------------------|-------------|
+| 1 | 4,000,000 | 166.681 ms | 1,301,545 | 2,698,455 | 4.513 ms |
+| 2 | 4,000,000 | 161.116 ms | 1,059,382 | 2,940,618 | 4.402 ms |
+| 3 | 4,000,000 | 155.019 ms | 1,193,426 | 2,806,574 | 4.213 ms |
+| 4 | 4,000,000 | 150.421 ms | 1,492,885 | 2,507,115 | 3.930 ms |
+| 5 | 4,000,000 | 158.814 ms | 1,195,845 | 2,804,155 | 4.840 ms |
+
+### Limits and resource handling
+
+- **Threads:** at most 62 workers (`MINIOS_MAX_WORKER_THREADS`). Together with the main thread that is
+  63, and the course limit of 64 still leaves room for the watchdog later modules need. The limit is
+  enforced when the options are parsed and checked again in `counter_run()`.
+- **Time:** each worker checks a shared stop flag and the monotonic deadline every 4,096 increments.
+  The budget is 25 s (`SYNC_TIME_LIMIT_MS`), leaving room under the 30 s course limit for start-up,
+  joining and output. When the budget is used up, all workers stop and the run is reported as
+  `counter: time limit exceeded (25000 ms)`, with exit status 1 and empty stdout.
+  `make test` checks this path with a build whose budget is 200 ms.
+- **Work cap:** threads × increments ≤ 100,000,000 (`COUNTER_MAX_TOTAL`). The slowest case,
+  62 threads contending for one mutex, was measured at the cap: 5.5 s (about 55 ns per increment).
+  A valid run therefore normally finishes long before the time budget.
+- **Integer overflow:** the counter and the expected count are 64-bit. The largest product,
+  62 × 2,147,483,647, fits, and `counter_run()` still checks it explicitly.
+- **`pthread_create` failure:** threads that were already created are released through the start
+  gate and joined. The mutexes and condition variable are destroyed and the memory freed. The error is
+  `counter: could not create thread: <reason>`, exit status 1.
+- **Mutex errors:** every `pthread_mutex_*` / `pthread_cond_*` return value is checked. A failure in
+  a worker stops all workers and is reported as one stderr line.
+
 ## Testing
 
 ### Running the tests
 
 ```bash
-make test    # build ./minios and the unit tests, then run every test
-make asan    # same tests with AddressSanitizer + UndefinedBehaviorSanitizer
-make tsan    # threaded tests with ThreadSanitizer
+make test        # build ./minios and the unit tests, then run every test
+make asan        # same tests with AddressSanitizer + UndefinedBehaviorSanitizer
+make tsan        # synchronized (safe) modes under ThreadSanitizer; any report fails
+make tsan-race   # controlled experiment: TSan must detect the unsafe counter's data race
 ```
 
 - All targets build what they need, so they also work right after `make clean` or a fresh clone.
-- Every test prints `PASS` or `FAIL`, and the run ends with `Total: N, passed: P, failed: F`.
+- Every test prints `PASS` or `FAIL`, and each suite ends with `Total: N, passed: P, failed: F`.
   If any test fails, the command exits with a non-zero status.
-- `make test` runs 99 tests:
+- `make test` runs three suites: `tests/run-sched-tests.sh` (Module A, 99 tests),
+  `tests/run-sync-tests.sh` (Module B, 32 tests, see [Module B1 tests](#module-b1-tests)) and
+  `tests/test_common.c` (19 checks).
+- The Module A suite has 99 tests:
   - 42 hand-verified expected outputs
   - 47 invalid inputs, invocations and safety-limit cases
   - 3 generated error cases: too many processes; too many CPU bursts on one 4 MB line;
@@ -328,22 +463,21 @@ make tsan    # threaded tests with ThreadSanitizer
   - 2 output write errors (stdout redirected to `/dev/full`)
   - 4 large generated workloads (2,000 processes) that must succeed
   - the parser test (`tests/test_parser.c`, expected output `tests/expected/parser-sched-io.txt`)
-- After those, `make test` runs the common-helper unit test (`tests/test_common.c`, 19 checks).
-  It covers integer parsing, the monotonic clock and sleep, and 62 worker threads (the most allowed
-  next to main and a watchdog) updating a mutex-protected counter.
+- The common-helper unit test (`tests/test_common.c`, 19 checks) covers integer parsing, the
+  monotonic clock and sleep, and 62 worker threads (the most allowed next to main and a watchdog)
+  updating a mutex-protected counter.
 - Every command must also finish within 30 seconds, or the test fails.
-- `make asan` runs the same tests except the `ulimit -v` one: AddressSanitizer reserves a huge amount
-  of virtual memory and cannot start under `ulimit -v`. So `make asan` reports 98 tests.
+- `make asan` runs the same tests except the `ulimit -v` ones: AddressSanitizer reserves a huge amount
+  of virtual memory and cannot start under `ulimit -v`. It also skips the B1 time-limit test, which
+  needs the separate 200 ms build. So `make asan` reports 98 (Module A), 30 (Module B) and 19 tests.
 - `make asan` builds separate binaries under `build/` (`build/minios-asan`, `build/test_parser-asan`).
   The normal `./minios` is neither replaced nor rebuilt.
   Any sanitizer report (memory error, leak or undefined behavior) makes the affected test fail.
 - `make asan` also runs the common-helper unit test (`build/test_common-asan`).
-- `make tsan` runs the threaded common-helper test under ThreadSanitizer (`build/test_common-tsan`).
-  It also builds `build/minios-tsan`, so the whole program is checked to compile with `-fsanitize=thread`.
-  On WSL2, GCC 13's TSan runtime cannot start under the kernel's high-entropy ASLR
-  (`FATAL: ThreadSanitizer: unexpected memory mapping`). The target therefore launches the test
-  with `setarch -R`, which disables ASLR for that process only and changes no system setting.
-  See `docs/M2_PLAN.md` for details.
+- `make tsan` runs the threaded common-helper test (19 checks) and the Module B suite in safe-only
+  mode (27 tests: every safe counter case and every error case, no unsafe run) against
+  `build/minios-tsan`. Any TSan report makes a test fail. See
+  [ThreadSanitizer on WSL2](#threadsanitizer-on-wsl2).
 - Temporary files go into a private `mktemp -d` directory that is removed when the run ends.
 - `make clean` removes `./minios` and `build/`.
 
@@ -355,6 +489,61 @@ bash tests/run-sched-tests.sh
 
 When run this way it skips the parser test. `MINIOS=<binary>` selects another simulator binary,
 and `TEST_PARSER=<binary>` enables the parser test.
+
+### Module B1 tests
+
+`tests/run-sync-tests.sh` (`bash tests/run-sync-tests.sh` after `make`). Thread interleavings vary,
+so the tests check exact values only where they are guaranteed.
+
+- **Safe mode, different thread counts:** 1, 2, 4, 8, 16, 32 and 62 threads, plus the defaults
+  (4 × 1,000,000). Each run must exit 0 with empty stderr and an 8-line report. The parameters and the
+  expected count must be exact, actual must equal expected, lost updates must be 0, the result must
+  be `CORRECT`, and the elapsed time must be well-formed.
+- **Unsafe mode (normal and ASan builds only):** 4 × 100,000 and 62 × 2,000. The report must be
+  well-formed, with 0 ≤ actual ≤ expected, lost updates = expected − actual, and a result line
+  matching the count. Lost updates are **not** required (see
+  [Lost updates](#lost-updates-and-how-the-mutex-prevents-them)).
+- **Invalid invocations (19):** thread count 0, 63, negative, non-numeric or fractional; increment
+  count 0, negative, `1e6` or above `INT_MAX`; a product above the cap; an unknown mode; an unknown
+  subcommand, option or extra argument; a missing option value. Each must exit 1 with empty stdout and
+  exactly one stderr line, compared in full.
+- **Top-level usage:** `./minios` alone prints one line that lists both `sched` and `sync counter`.
+- **Thread creation failure:** under `ulimit -v 30000` only a few thread stacks fit.
+  The run must fail cleanly with `counter: could not create thread: ...` (normal build only).
+- **Time limit:** `build/minios-timelimit` (budget 200 ms) running 100 million increments must stop
+  and report `counter: time limit exceeded (200 ms)` within 5 s (`make test` only).
+
+Checking that the tests catch a real bug: with the mutex calls removed from the safe mode, 7 of the
+8 safe tests failed in the normal build (lost updates), and 6 of the 7 safe tests failed under TSan
+(data race reported).
+The one-thread case cannot lose updates, so it passes either way.
+
+### ThreadSanitizer on WSL2
+
+On Ubuntu 24.04 under WSL2 (kernel 6.6), GCC 13's TSan runtime usually fails to start with
+`FATAL: ThreadSanitizer: unexpected memory mapping` (8 of 10 attempts in a test program). The runtime
+cannot handle the kernel's high-entropy address-space layout randomization (ASLR).
+
+- The system-wide fix (`sysctl vm.mmap_rnd_bits=28`) needs `sudo` and changes a system setting,
+  so it is not used.
+- Instead, the Makefile starts the TSan tests with `setarch $(uname -m) -R`. This disables ASLR only
+  for that test process and the processes it starts. `minios` itself never forks or execs;
+  `setarch` only launches the test script.
+- Where TSan starts normally, plain TSan can be run with `make tsan TSAN_LAUNCH=`.
+  On this WSL2 kernel that run fails with the `FATAL` message and a non-zero exit status, so a
+  sanitizer failure is never hidden or reported as success.
+- `TSAN_OPTIONS=halt_on_error=1:exitcode=66` makes the first report end the run with status 66.
+  The test scripts also fail on any `ThreadSanitizer` line in stderr.
+
+`make tsan` covers only the synchronized modes. The deliberate race of the unsafe mode is checked
+separately by `make tsan-race` (`tests/tsan-race-experiment.sh`):
+1. **Control:** safe mode under TSan must give no report and `Result: CORRECT`.
+2. **Experiment:** unsafe mode under TSan must be reported as
+   `WARNING: ThreadSanitizer: data race` in `counter_worker` (`src/sync/counter.c`), with exit status 66.
+
+The experiment fails if TSan does not detect the race. A full report is recorded in
+`docs/evidence/b1-tsan-race.txt`. It shows the read at `counter.c:127` and the write at
+`counter.c:128`, the two lines of the unsynchronized load/store.
 
 ### FCFS test (`tests/sched-io.txt`)
 
@@ -618,7 +807,8 @@ The course guide does not fix these points. Each one is documented in the sectio
 - Milestone 2 (Modules B and C, personal variant generator): **in progress**.
   - Stage 1 (architecture and infrastructure) is done: command dispatch, common helpers,
     Makefile module layout, `make tsan`. See `docs/M2_PLAN.md`.
-  - No Module B/C feature is implemented yet.
+  - B1 (shared counter, safe and unsafe modes) is done, with a provisional command syntax.
+  - B2–B4, Module C and the variant generator are not implemented yet.
 - Module D and the capstone: not started.
 
 ## Student Information

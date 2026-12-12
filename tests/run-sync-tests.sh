@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+# Module B tests (B1 shared counter so far). Started by `make test`,
+# `make asan` and `make tsan`. Direct use after `make`:
+#     bash tests/run-sync-tests.sh
+#
+# Environment:
+#   MINIOS            simulator binary to test           (default: ./minios)
+#   SANITIZER         set for sanitizer builds; skips the ulimit test
+#   SAFE_ONLY         set by `make tsan`: run only the synchronized (safe)
+#                     modes, never the deliberately racy unsafe mode
+#   TIMELIMIT_MINIOS  binary built with a 200 ms SYNC_TIME_LIMIT_MS; enables
+#                     the time-limit test (set by `make test`)
+#
+# Threaded output is not deterministic, so the counter tests check exact
+# values only where they are guaranteed: the parameters, the expected count,
+# and (safe mode) actual == expected. Elapsed time is checked for format.
+
+cd "$(dirname "$0")/.." || exit 1
+
+MINIOS=${MINIOS:-./minios}
+TIME_LIMIT=30
+
+if [ ! -x "$MINIOS" ]; then
+    echo "error: $MINIOS not found; run 'make' or 'make test'" >&2
+    exit 1
+fi
+
+tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/minios-sync-tests.XXXXXX") || exit 1
+trap 'rm -rf "$tmpdir"' EXIT
+trap 'exit 130' INT TERM
+
+pass=0
+fail=0
+out_file="$tmpdir/stdout"
+err_file="$tmpdir/stderr"
+
+run() {
+    local start=$SECONDS
+    "$@" > "$out_file" 2> "$err_file"
+    status=$?
+    elapsed=$((SECONDS - start))
+}
+
+# Any sanitizer report fails the test, whatever the exit status.
+sanitizer_report() {
+    grep -qE '(ERROR|WARNING|FATAL): [A-Za-z]+Sanitizer|runtime error:|SUMMARY: [A-Za-z]+Sanitizer' "$err_file"
+}
+
+in_time() {
+    [ "$elapsed" -lt "$TIME_LIMIT" ]
+}
+
+report() {   # report <ok> <label>
+    if [ "$1" -eq 0 ]; then
+        echo "PASS  $2"
+        pass=$((pass + 1))
+    else
+        echo "FAIL  $2 (exit=$status, ${elapsed}s)"
+        head -c 2000 "$out_file"
+        head -c 2000 "$err_file"
+        fail=$((fail + 1))
+    fi
+}
+
+# Error contract: exit 1, empty stdout, exactly one stderr line equal to
+# (or, with a trailing '*', starting with) the expected text.
+check_error() {
+    local first
+    first=$(head -n 1 "$err_file")
+    [ "$status" -eq 1 ] && [ ! -s "$out_file" ] &&
+        [ "$(wc -l < "$err_file")" -eq 1 ] && ! sanitizer_report && in_time &&
+        case "$1" in
+            *'*') [[ "$first" == "${1%\*}"* ]] ;;
+            *)    [ "$first" = "$1" ] ;;
+        esac
+}
+
+# Checks a successful counter report for <mode> <threads> <increments>.
+# Safe mode: actual must equal expected. Unsafe mode: actual may be lower
+# (lost updates) but never outside 0..expected, and the lost-update count
+# and result line must agree with it. Lost updates are NOT required.
+check_counter() {
+    local mode=$1 threads=$2 increments=$3
+    local expected=$((threads * increments))
+    local header actual lost result
+
+    [ "$status" -eq 0 ] && [ ! -s "$err_file" ] && in_time || return 1
+    [ "$(wc -l < "$out_file")" -eq 8 ] || return 1
+
+    if [ "$mode" = safe ]; then
+        header="Shared counter (safe: pthread mutex)"
+    else
+        header="Shared counter (unsafe: no synchronization)"
+    fi
+
+    [ "$(sed -n 1p "$out_file")" = "$header" ] &&
+        [ "$(sed -n 2p "$out_file")" = "Threads: $threads" ] &&
+        [ "$(sed -n 3p "$out_file")" = "Increments per thread: $increments" ] &&
+        [ "$(sed -n 4p "$out_file")" = "Expected count: $expected" ] &&
+        grep -qE '^Elapsed time: [0-9]+\.[0-9]{3} ms$' "$out_file" || return 1
+
+    actual=$(sed -n 's/^Actual count: \([0-9][0-9]*\)$/\1/p' "$out_file")
+    lost=$(sed -n 's/^Lost updates: \([0-9][0-9]*\)$/\1/p' "$out_file")
+    result=$(sed -n 's/^Result: //p' "$out_file")
+    [ -n "$actual" ] && [ -n "$lost" ] || return 1
+    [ "$lost" -eq $((expected - actual)) ] || return 1
+
+    if [ "$mode" = safe ]; then
+        [ "$actual" -eq "$expected" ] && [ "$result" = "CORRECT" ]
+    else
+        [ "$actual" -ge 0 ] && [ "$actual" -le "$expected" ] &&
+            { { [ "$lost" -eq 0 ] && [ "$result" = "CORRECT" ]; } ||
+              { [ "$lost" -gt 0 ] && [ "$result" = "LOST UPDATES" ]; }; }
+    fi
+}
+
+# ---- B1 safe mode: different thread counts (62 = the most allowed) ----
+# threads increments
+safe_cases=(
+    "1 100000"
+    "2 50000"
+    "4 25000"
+    "8 12500"
+    "16 6250"
+    "32 3125"
+    "62 2000"
+)
+
+for entry in "${safe_cases[@]}"; do
+    read -r threads increments <<< "$entry"
+    run "$MINIOS" sync counter --mode safe -t "$threads" -n "$increments"
+    check_counter safe "$threads" "$increments" && ! sanitizer_report
+    report $? "(safe) sync counter -t $threads -n $increments: actual == expected"
+done
+
+# Defaults: safe mode, 4 threads x 1,000,000 (skipped under TSan, where
+# 4 million instrumented lock operations would be needlessly slow).
+if [ -z "$SAFE_ONLY" ]; then
+    run "$MINIOS" sync counter
+    check_counter safe 4 1000000 && ! sanitizer_report
+    report $? "(safe) sync counter (defaults: 4 threads x 1000000)"
+fi
+
+# ---- B1 unsafe mode (deliberate data race; never under TSan) ----
+if [ -z "$SAFE_ONLY" ]; then
+    for entry in "4 100000" "62 2000"; do
+        read -r threads increments <<< "$entry"
+        run "$MINIOS" sync counter --mode unsafe -t "$threads" -n "$increments"
+        check_counter unsafe "$threads" "$increments" && ! sanitizer_report
+        report $? "(unsafe) sync counter --mode unsafe -t $threads -n $increments: well-formed, 0 <= actual <= expected"
+    done
+fi
+
+# ---- invalid invocations: exit 1, empty stdout, one exact stderr line ----
+# expected stderr | minios arguments ("Usage: *" = any usage line)
+errors=(
+    "Invalid thread count (must be 1-62)|sync counter -t 0"
+    "Invalid thread count (must be 1-62)|sync counter -t 63"
+    "Invalid thread count (must be 1-62)|sync counter -t -4"
+    "Invalid thread count (must be 1-62)|sync counter -t abc"
+    "Invalid thread count (must be 1-62)|sync counter -t 2.5"
+    "Invalid increment count (must be 1-2147483647)|sync counter -n 0"
+    "Invalid increment count (must be 1-2147483647)|sync counter -n -1"
+    "Invalid increment count (must be 1-2147483647)|sync counter -n 1e6"
+    "Invalid increment count (must be 1-2147483647)|sync counter -n 2147483648"
+    "Too many increments: threads x increments must not exceed 100000000|sync counter -t 62 -n 1612904"
+    "Too many increments: threads x increments must not exceed 100000000|sync counter -t 2 -n 2147483647"
+    "Unknown counter mode (use safe or unsafe)|sync counter --mode atomic"
+    "Usage: *|sync"
+    "Usage: *|sync bogus"
+    "Usage: *|sync counter extra"
+    "Usage: *|sync counter --bogus"
+    "Usage: *|sync counter -t"
+    "Usage: *|sync counter -n"
+    "Usage: *|sync counter --mode"
+)
+
+for entry in "${errors[@]}"; do
+    message="${entry%%|*}"
+    read -r -a args <<< "${entry#*|}"
+    run "$MINIOS" "${args[@]}"
+    check_error "$message"
+    report $? "(error) ${args[*]}: expects [$message]"
+done
+
+# The top-level usage line lists every command, on one line.
+run "$MINIOS"
+check_error "Usage: *" && grep -qF " sched [" "$err_file" &&
+    grep -qF " sync counter [" "$err_file"
+report $? "(error) no command: one usage line listing sched and sync"
+
+# pthread_create failure: with 30 MB of address space only a few 8 MB
+# thread stacks fit. The threads already started must be released and
+# joined, and the run reported as an error (not under sanitizers, which
+# cannot start under ulimit -v).
+if [ -z "$SANITIZER" ]; then
+    run bash -c 'ulimit -v 30000 && exec "$0" sync counter -t 62 -n 1000' "$MINIOS"
+    check_error "counter: could not create thread: *"
+    report $? "(error) thread creation failure under ulimit -v 30000"
+fi
+
+# Time-limit backstop: a build whose budget is 200 ms must stop its workers
+# and report the overrun instead of running on (100 million increments).
+if [ -n "$TIMELIMIT_MINIOS" ]; then
+    run "$TIMELIMIT_MINIOS" sync counter -t 62 -n 1612903
+    check_error "counter: time limit exceeded (200 ms)" && [ "$elapsed" -le 5 ]
+    report $? "(error) time budget used up: workers stop, run reported as error"
+fi
+
+echo "Total: $((pass + fail)), passed: $pass, failed: $fail"
+[ "$fail" -eq 0 ]

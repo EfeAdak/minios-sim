@@ -1,21 +1,27 @@
 # Milestone 2 Plan
 
-Status: **Stage 1 (architecture and infrastructure) done.** No M2 feature (B1–B4, Banker,
-detection, variant generator) is implemented yet. The detailed course specification for §5, §6
-and §8 is not available yet. Command names, options, input/output formats and the
-variant algorithm are therefore **not** fixed here; see [Open questions](#open-questions).
+Status:
+- **Stage 1 (architecture and infrastructure): done.**
+- **B1 (shared counter): done**, with a *provisional* command syntax.
+- B2–B4, Module C and the variant generator: not implemented yet. The variant generator is
+  postponed until the exact algorithm of §8 is available.
+
+The detailed course specification for §5, §6 and §8 is still not available. The requirements
+known from the course guide are listed under [Known requirements](#known-requirements-from-the-course-guide).
+Everything else (command syntax, input/output formats, the generator algorithm) is **not** guessed;
+see [Open questions](#open-questions).
 
 ## Scope
 
 | Area | Item | Description |
 |------|------|-------------|
-| Module B | B1 | Shared counter, mutex-protected and unsafe modes |
+| Module B | B1 | Shared counter, mutex-protected and unsafe modes (**done**) |
 | Module B | B2 | Custom counting semaphore `csem_t` and Producer–Consumer on top of it |
 | Module B | B3 | Dining Philosophers: naive, resource ordering, waiter |
 | Module B | B4 | Sleeping Barber (assigned variant, v = 12) |
 | Module C | Banker | Banker's Algorithm (safety check, resource requests) |
 | Module C | Detection | Deadlock detection and recovery |
-| Variant  | Generator | `variant STUDENT_NO`, `variant STUDENT_NO --workload`, `variant STUDENT_NO --refs` |
+| Variant  | Generator | `variant STUDENT_NO`, `variant STUDENT_NO --workload`, `variant STUDENT_NO --refs` (postponed) |
 
 ## Project rules that shape the design
 
@@ -29,24 +35,50 @@ variant algorithm are therefore **not** fixed here; see [Open questions](#open-q
 - M1 behaviour stays byte-for-byte identical.
 - Safe synchronization modes must pass ThreadSanitizer.
 
+## Known requirements (from the course guide)
+
+These points are confirmed and are no longer open questions:
+
+| Item | Requirement |
+|------|-------------|
+| B1 | Real pthreads; a mutex-protected mode and an unprotected mode with a deliberate data race. Expected count, actual count and elapsed time are reported (implemented) |
+| B2 | `csem_t` is built from a **mutex and a condition variable** |
+| B3 | Naive mode needs a **watchdog**: after **2 seconds without progress** it prints the forks each philosopher holds and the fork it is waiting for, then ends with **exit status 2** |
+| B4 | Must use `csem_t`, **seeded sleeps**, **event logs** and **invariant assertions**, and must end with a final **`VERIFIED`** line |
+| Banker | When several processes can proceed, the one with the **smallest process number** is chosen |
+| Detection | Recovery picks the process holding the **fewest resource units**. On a tie, the **higher PID** is chosen |
+| Variant | `v = student_number % 36`. Our variant is v = 12: HRRN (extra scheduling policy), Sleeping Barber, Buddy System, Clock. The generator's **PRNG algorithm and draw order are not known yet** |
+
 ## Architecture
 
-### Command dispatch (done in Stage 1)
+### Command dispatch (Stage 1)
 
 `src/main.c` only dispatches `minios <command> ...`. Each row of its `commands` table holds a
 name, a usage text and an entry point `int run(int argc, char *argv[])`. The entry point receives
 `main()`'s arguments unchanged, parses its own options, prints its own errors and returns the exit
 status.
 
-- `sched` → `sched_command()` in `src/sched/cli.c`. The code was moved unchanged from the old
-  `main()`, and `SCHED_USAGE` in `src/sched/sched.h` holds its usage text.
+| Command | Entry point | Usage text |
+|---------|-------------|------------|
+| `sched` | `sched_command()` in `src/sched/cli.c` (moved unchanged from the old `main()`) | `SCHED_USAGE` in `src/sched/sched.h` |
+| `sync`  | `sync_command()` in `src/sync/cli.c` | `SYNC_USAGE` in `src/sync/sync.h` |
+
 - With a missing or unknown command, `main()` prints **one** usage line built from every row,
-  separated by ` | `. With only `sched` registered, this line is byte-for-byte the M1 message.
+  separated by ` | `. The `sched` command's own messages and outputs are unchanged.
 - Adding a module command takes three steps: declare `xxx_command()` and `XXX_USAGE` in the
   module header, add one row to `commands`, and add the sources to the module's Makefile variable.
 
-Verified: 20 invocations (valid runs, every error class, unknown and missing command) give
-identical stdout, stderr and exit status before and after the change.
+### Provisional `sync` syntax
+
+```text
+minios sync counter [--mode safe|unsafe] [-t threads] [-n increments]
+```
+
+- This syntax is a stand-in until §5 defines the official one.
+- Only `src/sync/cli.c` knows the syntax and output layout. The synchronization code
+  (`counter_run()` in `src/sync/counter.c`) takes plain parameters and returns a `CounterResult`.
+- Adapting to the official syntax therefore means changing `cli.c` and the expected strings in
+  `tests/run-sync-tests.sh`, not the threaded code.
 
 ### Source layout
 
@@ -61,176 +93,186 @@ src/
 │   └── util.c                                                       (done)
 ├── sched/              Module A, M1                                 (done; cli.c split out)
 ├── sync/               Module B
-│   ├── sync.h          entry point(s), usage text, shared types     (planned)
-│   ├── cli.c           option parsing for the sync command(s)       (planned)
-│   ├── counter.c       B1 shared counter                            (planned)
-│   ├── csem.h/csem.c   B2 csem_t (pthread mutex + condition variable) (planned)
-│   ├── prodcons.c      B2 Producer–Consumer                         (planned)
-│   ├── philosophers.c  B3 naive / ordered / waiter                  (planned)
-│   └── barber.c        B4 Sleeping Barber                           (planned)
+│   ├── sync.h          entry point, usage text, B1 API, time budget  (done)
+│   ├── cli.c           option parsing and output                     (done: counter)
+│   ├── counter.c       B1 shared counter                             (done)
+│   ├── csem.h/csem.c   B2 csem_t (mutex + condition variable)        (planned)
+│   ├── prodcons.c      B2 Producer–Consumer                          (planned)
+│   ├── watchdog.c      2 s no-progress watchdog for B3 (maybe common) (planned)
+│   ├── philosophers.c  B3 naive / ordered / waiter                   (planned)
+│   └── barber.c        B4 Sleeping Barber                            (planned)
 ├── deadlock/           Module C
 │   ├── deadlock.h      entry point(s), matrices / state type         (planned)
-│   ├── cli.c           option parsing                               (planned)
-│   ├── input.c         system-state file parser                     (planned)
-│   ├── banker.c        safety algorithm and request handling        (planned)
-│   └── detect.c        detection and recovery                       (planned)
+│   ├── cli.c           option parsing                                (planned)
+│   ├── input.c         system-state file parser                      (planned)
+│   ├── banker.c        safety algorithm and request handling         (planned)
+│   └── detect.c        detection and recovery                        (planned)
 └── variant/
-    └── variant.c       personal variant generator                   (planned)
+    └── variant.c       personal variant generator                    (postponed)
 ```
 
 `src/mem/` and `src/run/` belong to M3/capstone and are left untouched.
 
-### Makefile (done in Stage 1)
+### Makefile
 
-- Sources are grouped per module: `COMMON_SRC`, `SCHED_SRC`, `SYNC_SRC` (empty), `DEADLOCK_SRC` (empty).
-  `SRC` and every target are derived from these variables, so a new module only edits its own
-  variable and `HDR`.
+- Sources are grouped per module: `COMMON_SRC`, `SCHED_SRC`, `SYNC_SRC`, and `DEADLOCK_SRC` (empty).
+  `SRC` and every target are derived from these variables.
 - `LDLIBS` is empty. `-lm` is added only when a module first uses libm.
-- Targets:
 
 | Target | Builds | Runs |
 |--------|--------|------|
 | `make` | `./minios` | — |
-| `make test` | `./minios`, `build/test_parser`, `build/test_common` | `tests/run-sched-tests.sh`, then `build/test_common` |
-| `make asan` | ASan/UBSan versions under `build/` | the same tests |
-| `make tsan` | `build/minios-tsan`, `build/test_common-tsan` | `build/test_common-tsan` under ThreadSanitizer |
+| `make test` | `./minios`, `build/test_parser`, `build/test_common`, `build/minios-timelimit` (200 ms sync budget) | sched suite, sync suite (with the time-limit test), common unit test |
+| `make asan` | ASan/UBSan versions under `build/` | the same suites (without the `ulimit` and time-limit tests) |
+| `make tsan` | `build/minios-tsan`, `build/test_common-tsan` | common unit test and sync suite with `SAFE_ONLY=1`, under TSan |
+| `make tsan-race` | `build/minios-tsan` | `tests/tsan-race-experiment.sh`: TSan **must** report the unsafe counter's race |
 | `make clean` | — | removes `./minios` and `build/` |
-
-When the sync modules arrive, `make tsan` will also run the sync test script against
-`build/minios-tsan` (safe modes only, see [Test strategy](#test-strategy)).
 
 ## Common helpers: what was added and why
 
-The helpers were judged by one rule: add only what every M2 module needs *regardless of how the
-specification turns out*.
+The rule: add only what every M2 module needs *regardless of how the specification turns out*.
 
 | Need | Decision | Reason |
 |------|----------|--------|
-| Thread limits | **Added** `MINIOS_MAX_THREADS` (64), `MINIOS_RESERVED_THREADS` (2), `MINIOS_MAX_WORKER_THREADS` (62) | Course rule; a compile-time check in `tests/test_common.c` keeps the sum at or below 64 |
-| Time limit | **Added** `MINIOS_TIME_LIMIT_SEC` (30) | Course rule; it is the deadline any watchdog or timeout uses |
-| Integer arguments | **Added** `util_parse_int(text, min, max, &out)` | Every new command takes numeric options (threads, iterations, sizes). Same rules as `sched -q/-c`, which stays as it is to avoid needless refactoring |
-| Duration measurement | **Added** `util_monotonic_ns()` | Deadlines and elapsed times must not depend on the wall clock |
-| Sleeping | **Added** `util_sleep_ms()` (resumes after `EINTR`) | Philosophers and the barber need think/eat/cut delays. `nanosleep` needs `_POSIX_C_SOURCE` under `-std=c11`; this keeps that in one file |
-| Error reporting | **Not added** | The one-line `fprintf(stderr, ...); return 1;` convention from M1 is enough; a wrapper would add nothing |
-| Safe memory | **Not added** | M1 already checks every allocation and reports `out of memory` once; `calloc` checks size overflow itself |
-| Thread wrappers / watchdog | **Deferred** | What happens on timeout (message, exit status, whether partial output is allowed) depends on §5. See the design notes below |
-| Seeded random numbers | **Deferred** | The variant generator may require a specific algorithm and seed derivation (§8). Sync modules may not need randomness at all. A generic PRNG added now could conflict with the specification |
+| Thread limits | **Added** `MINIOS_MAX_THREADS` (64), `MINIOS_RESERVED_THREADS` (2), `MINIOS_MAX_WORKER_THREADS` (62) | Course rule. B1 enforces it at parse time and again in `counter_run()` |
+| Time limit | **Added** `MINIOS_TIME_LIMIT_SEC` (30); `SYNC_TIME_LIMIT_MS` (25,000) in `sync.h` | Course rule. B1 workers stop at the sync budget |
+| Integer arguments | **Added** `util_parse_int(text, min, max, &out)` | Used by `sync counter -t/-n`. Same rules as `sched -q/-c` |
+| Duration measurement | **Added** `util_monotonic_ns()` | B1 elapsed time and deadlines |
+| Sleeping | **Added** `util_sleep_ms()` | B3/B4 delays (B4: seeded sleeps) |
+| Error reporting | **Not added** | The one-line `fprintf(stderr, ...); return 1;` convention is enough |
+| Safe memory | **Not added** | Allocations are checked where they happen; `calloc` checks size overflow |
+| Watchdog | **Planned with B3** | Behaviour is now known (2 s without progress → print held/wanted forks → exit 2). See below |
+| Seeded random numbers | **Planned with B4** for sleeps; generator PRNG **postponed** | B4 needs reproducible sleeps. The variant generator's PRNG must follow §8 exactly, so the two may be different generators |
 
-### Watchdog design notes (for when §5 is known)
+### B1 design summary
 
-- A deadlocked thread blocked in `pthread_mutex_lock` cannot be cancelled safely or poll a flag.
-  So the naive philosophers must be stopped by the main thread or a watchdog, not by the workers.
-- Planned approach: the main thread waits on a condition variable with
-  `pthread_cond_timedwait` against `util_monotonic_ns()`-based deadlines. That needs a
-  `CLOCK_MONOTONIC` condattr. On timeout it reports and leaves the process.
-  `pthread_timedjoin_np` is avoided because it is a GNU extension.
-- Leaving the process while threads hold the stdio lock can hang `exit()`. Output from worker
-  threads should therefore be collected in memory and printed by the main thread. Alternatively,
-  the timeout path flushes its own message and calls `_Exit`. The choice depends on the required
-  output.
-- The worker count must leave room for main and the watchdog (`MINIOS_MAX_WORKER_THREADS`).
+- The workers wait at a start gate (mutex + condition variable) until all of them exist, then start
+  together. Elapsed time runs from opening the gate to the last join.
+- **Safe mode:** `pthread_mutex_lock` → `++counter` → `pthread_mutex_unlock`. Every return value is
+  checked; a failure stops all workers and is reported.
+- **Unsafe mode:** an unsynchronized load and store of a `volatile long long`. Nothing is added to
+  provoke lost updates.
+- Workers check a stop flag and the deadline every 4,096 increments. When `SYNC_TIME_LIMIT_MS` is
+  used up, they stop and the run is reported as an error.
+- Threads × increments is capped at 100,000,000. The slowest measured case at the cap is 62 threads
+  contending: 5.5 s.
+- If `pthread_create` fails, the gate is aborted, the started threads are joined and every resource
+  is released.
 
-## Dependencies and order
+### Watchdog design notes (B3)
+
+- The watchdog must detect **no progress for 2 seconds** (for example, no philosopher started or
+  finished a meal). It then prints, for every philosopher, the fork(s) it holds and the fork it is
+  waiting for, and the process ends with **exit status 2**.
+- A deadlocked thread blocked in `pthread_mutex_lock` cannot poll a flag and cannot be cancelled
+  safely. So the watchdog cannot wait for the workers to finish; it has to end the process itself.
+- Plan: philosophers publish their state (holding / waiting) in a mutex-protected table and bump a
+  progress counter. The watchdog checks the counter with `util_monotonic_ns()` deadlines. Waits use
+  `pthread_cond_timedwait` with a `CLOCK_MONOTONIC` condattr, not the GNU-only `pthread_timedjoin_np`.
+- Leaving the process while a worker might hold the stdio lock can hang `exit()`. Worker output
+  should therefore go through one logging lock that the watchdog also takes, or the watchdog writes
+  its report with `fflush` and ends with `_Exit(2)`. The exact form is decided with B3.
+- The watchdog counts against the thread budget: philosophers ≤ `MINIOS_MAX_WORKER_THREADS`.
+
+## Development order
 
 ```text
-common (done) ──┬── B1 counter
+common (done) ──┬── B1 counter (done)
                 ├── B2 csem_t ──── B2 Producer–Consumer
-                │        └──────── B4 Sleeping Barber (if §5 requires csem_t for it)
-                ├── watchdog ───── B3 Dining Philosophers (naive mode must end within 30 s)
+                │        └──────── B4 Sleeping Barber (csem_t required)
+                ├── watchdog ───── B3 Dining Philosophers (naive mode: 2 s → exit 2)
                 ├── Module C input parser ── Banker ── Detection / recovery
-                └── Variant generator ── --workload (Module A input format?)
-                                      └── --refs (Module D page references, M3)
+                └── Variant generator (postponed: §8 PRNG and draw order unknown)
+                      ├── --workload (presumably the Module A input format)
+                      └── --refs (Module D page references, M3)
 ```
 
-Proposed order: B1 → B2 (`csem_t`, then Producer–Consumer) → B3 (with the watchdog) → B4 → Banker →
-Detection/recovery → Variant generator. Module C and the variant generator do not depend on
-Module B and can move earlier if their specification arrives first.
+Order: B1 (done) → B2 (`csem_t`, then Producer–Consumer) → B3 (with the watchdog) → B4 → Banker →
+Detection/recovery → Variant generator once §8 is available. Module C does not depend on Module B
+and can move earlier if its specification arrives first.
 
 ## Test strategy
 
 General rules, inherited from M1:
 - Every command finishes within 30 seconds; the test scripts enforce this.
 - Error cases check exit status 1, empty stdout and exactly one stderr line.
-- Every target runs under `make test` and `make asan`. Threaded code also runs under `make tsan`.
+- Every target runs under `make test` and `make asan`. Threaded safe modes also run under `make tsan`.
 - Each behaviour gets a few deliberate cases, not thousands of random runs.
 
 Per area:
-- **Deterministic modules (Banker, detection, variant generator):** small input fixtures with
-  hand-computed expected outputs, compared with `diff` like the M1 tests. Invalid inputs go
-  under `tests/invalid/`. Variant tests use made-up student numbers, never a real one.
-- **Threaded modules (B1–B4):** interleavings vary between runs, so tests check **invariants**,
-  not exact output:
-  - B1 safe: final counter = threads × iterations, every run.
-  - B1 unsafe: finishes within the time limit with a well-formed report. Lost updates are
-    possible but not guaranteed, so the test does not require them.
-  - B2: never more than the buffer capacity in use, and every produced item consumed exactly once.
-  - B3 ordered / waiter: every philosopher completes its meals, no deadlock, finishes in time.
-  - B3 naive: if it deadlocks, it must be detected and the command must still end within 30 s.
-  - B4: every customer is either served or turned away (served + turned away = customers),
-    and waiting customers never exceed the number of chairs.
-  - Thread count: no run creates more than `MINIOS_MAX_WORKER_THREADS` workers.
-  - A few repeated runs per safe mode (for example 3–5) catch flaky behaviour without long test runs.
-- **ThreadSanitizer:** only safe modes (B1 mutex, B2, B3 ordered/waiter, B4) must run TSan-clean.
-  Intentionally unsafe or naive modes are expected to race or deadlock, so they are excluded
-  from the TSan run or checked separately.
+- **Deterministic modules (Banker, detection, variant generator):** small fixtures with
+  hand-computed expected outputs, compared with `diff`. The tie rules above get dedicated cases.
+  Variant tests use made-up student numbers, never a real one.
+- **Threaded modules:** interleavings vary between runs, so tests check **invariants**:
+  - B1 safe (done): actual = expected for 1, 2, 4, 8, 16, 32 and 62 threads.
+  - B1 unsafe (done): the report is well-formed with 0 ≤ actual ≤ expected. Lost updates are not required.
+  - B2: never more items than the buffer capacity, and every produced item consumed exactly once.
+  - B3 ordered / waiter: every philosopher finishes its meals, no deadlock, finishes in time.
+  - B3 naive: when it deadlocks, the watchdog report appears and the exit status is 2.
+  - B4: the `VERIFIED` line; served + turned away = customers; waiting customers never exceed the
+    chairs (checked by the program's own assertions and by the test).
+- **ThreadSanitizer:** `make tsan` runs safe modes only, and any report fails. Intentionally racy or
+  deadlocking modes get separate experiments, like `make tsan-race` for B1.
+- **Evidence:** recorded runs for the final report go to `docs/evidence/`
+  (B1: `b1-counter-runs.txt`, `b1-tsan-race.txt`).
 
 ### ThreadSanitizer in this environment
 
-Checked on Ubuntu 24.04.1, GCC 13.3, WSL2 kernel 6.6.87.2, using a 4-thread counter test program
-built outside the repository:
+Ubuntu 24.04.1, GCC 13.3, WSL2 kernel 6.6.87.2:
 
 | Run | Result |
 |-----|--------|
-| Plain `./program` | Fails to start in about 8 of 10 runs: `FATAL: ThreadSanitizer: unexpected memory mapping` (or a segfault) |
-| `setarch x86_64 -R ./program`, mutex-protected | Exit 0, no report (6 of 6 runs) |
-| `setarch x86_64 -R ./program`, no mutex (negative control) | `WARNING: ThreadSanitizer: data race` reported, exit 66 |
+| Plain run, no `setarch` | Fails to start in about 8 of 10 runs: `FATAL: ThreadSanitizer: unexpected memory mapping` (or a segfault) |
+| `setarch x86_64 -R`, safe code | Exit 0, no report |
+| `setarch x86_64 -R`, racy code (negative control) | `WARNING: ThreadSanitizer: data race`, exit 66 |
 
-The cause is GCC 13's TSan runtime meeting the high-entropy ASLR of newer kernels. The system-wide
-fix (`sysctl vm.mmap_rnd_bits=28`) would need `sudo` and a system setting change, both forbidden.
-`setarch -R` disables ASLR for the launched test process only, so `make tsan` uses it (`TSAN_RUN`
-in the Makefile). It is only a test-launch wrapper; `minios` itself never forks or execs.
+- The cause is GCC 13's TSan runtime meeting the high-entropy ASLR of newer kernels.
+- The system-wide fix (`sysctl vm.mmap_rnd_bits=28`) needs `sudo` and changes a system setting,
+  so it is not used.
+- The Makefile launches TSan runs through `TSAN_LAUNCH = setarch $(uname -m) -R`. This disables ASLR
+  only for the launched test process and its children.
+- Plain TSan is still supported with `make tsan TSAN_LAUNCH=`. On this kernel that run fails loudly
+  (exit 2), so a start-up failure is never reported as success.
 
 ## Open questions
 
-These need the §5, §6 and §8 specification. None of them is guessed in the code.
+These still need the §5, §6 and §8 specification. None of them is guessed in the code.
 
 **General**
-- Command names and option syntax for B1–B4, Banker and detection. Are they subcommands of one
-  `sync` / `deadlock` command, or separate commands?
-- Output format for each feature (text layout, CSV, traces) and which metrics are required
-  (elapsed time, lost updates, wait times, ...).
+- The official command names and option syntax for Module B and Module C. The current
+  `sync counter` syntax is provisional.
+- Output formats and required metrics for each feature (text layout, CSV, event log format).
 - Default values and accepted ranges for every numeric option.
-- Timeout behaviour: message, exit status, and whether output printed before the timeout is allowed.
 
-**B1 – Shared counter**
-- Thread and iteration defaults and limits.
-- Whether the unsafe mode must *demonstrate* lost updates, or only run without the lock.
-- Whether timing (mutex vs unsafe) must be reported.
+**B1**
+- Whether the official syntax, output layout or default parameters differ from the provisional ones.
 
 **B2 – `csem_t` and Producer–Consumer**
-- The required `csem_t` API (function names, signatures, initial value rules), and whether it must
-  be built from a mutex and a condition variable. POSIX `sem_t` presumably cannot be used.
+- The required `csem_t` API: function names, signatures and initial-value rules. The construction
+  itself is fixed: mutex + condition variable.
 - Buffer size, producer/consumer counts, item counts, and the required event output.
 
 **B3 – Dining Philosophers**
 - Number of philosophers, meals and think/eat durations.
-- How the naive mode's deadlock is detected and reported, and the exit status in that case.
+- The exact format of the watchdog report (held/wanted forks). The trigger (2 s without progress)
+  and the exit status (2) are fixed.
 - The meaning of "waiter": an arbitrator granting both forks, or a seat limit of N−1.
 
 **B4 – Sleeping Barber**
-- Number of chairs and customers, and the arrival pattern (fixed, or seeded random?).
-- Required output (event log, served / turned-away counts) and whether `csem_t` must be used.
+- Number of chairs and customers.
+- How the sleeps are seeded: seed option, default seed, PRNG, and sleep ranges.
+- The event log format, which invariants must be asserted, and the exact `VERIFIED` line.
 
 **Module C – Banker / Detection**
 - Input file format (Available, Max, Allocation, Request) and validation rules.
-- Which safe sequence to print when several exist (tie rule, for example the lowest index first).
-- Request handling semantics and output.
-- Detection: multi-instance algorithm assumed. The recovery strategy (process termination or
-  resource preemption) and the victim selection criteria are unknown.
+- Request handling semantics and output format.
+- Whether recovery repeats detection after each victim until no deadlock remains, and whether a
+  victim's resources are released in full. The victim rule itself is fixed: fewest units held,
+  ties to the higher PID.
 
 **Variant generator (§8)**
-- How a student number maps to the variant set, and the seed derivation and PRNG algorithm.
+- The PRNG algorithm, its seed derivation and the draw order. The mapping
+  `v = student_number % 36` is known.
 - Validation of `STUDENT_NO` (digits only? fixed length?).
-- Output format of `variant STUDENT_NO`, of `--workload` (presumably the Module A input format)
-  and of `--refs` (page reference string: length and page range).
+- Output format of `variant STUDENT_NO`, `--workload` and `--refs`.
 - The student number must never be committed. Tests will use made-up numbers.
