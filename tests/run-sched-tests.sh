@@ -54,6 +54,9 @@ cases=(
     "sched-srtf-srtf-c2-trace.txt|sched -a srtf -c 2 --trace tests/sched-srtf.txt"
     "sched-io-fcfs-c3-trace.txt|sched -a fcfs -c 3 --trace tests/sched-io.txt"
     "sched-arrival-burst-fcfs-trace.txt|sched -a fcfs --trace tests/sched-arrival-burst.txt"
+    # RR quantum boundaries: a burst ends exactly at quantum expiry; a quantum
+    # expires with no other READY process (no switch)
+    "sched-rr-quantum-rr-q2-c1-trace.txt|sched -a rr -q 2 -c 1 --trace tests/sched-rr-quantum.txt"
     # CSV output (rows sorted by PID)
     "sched-io-fcfs.csv|sched -a fcfs --csv tests/sched-io.txt"
     "sched-arrival-burst-fcfs.csv|sched -a fcfs --csv tests/sched-arrival-burst.txt"
@@ -214,6 +217,29 @@ if [ -z "$SANITIZER" ]; then
         "$MINIOS" "$tmpdir/bursts.txt"
     check_error "out of memory"
     report $? "(error) allocation failure under ulimit -v 8000"
+fi
+
+# Output write errors (src/main.c, final fflush/ferror check). stdout goes to
+# /dev/full, where every write fails with ENOSPC, so the results are lost and
+# minios must not report success. Expected: exit status 1, nothing on the
+# captured stdout, and stderr exactly "Error writing output" (one line).
+# Short output stays in the stdio buffer until main() flushes it; the long
+# trace (about 260 KB) already fails while the simulator is printing.
+check_write_error() {
+    [ "$status" -eq 1 ] && [ ! -s "$out_file" ] &&
+        printf 'Error writing output\n' | cmp -s - "$err_file" &&
+        ! sanitizer_report && in_time
+}
+
+if [ -w /dev/full ]; then
+    for args in "-a fcfs tests/sched-io.txt" "-a fcfs --trace tests/sched-long-line.txt"; do
+        read -r -a extra <<< "$args"
+        run bash -c 'exec "$0" sched "$@" > /dev/full' "$MINIOS" "${extra[@]}"
+        check_write_error
+        report $? "(error) sched $args > /dev/full: expects exactly [Error writing output]"
+    done
+else
+    echo "SKIP  write-error tests (/dev/full not available)"
 fi
 
 # Large valid workloads: must succeed (exit 0, nothing on stderr) in time.

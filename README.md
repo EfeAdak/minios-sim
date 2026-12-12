@@ -308,16 +308,17 @@ make asan    # same tests with AddressSanitizer + UndefinedBehaviorSanitizer
 - Both targets build what they need, so they also work right after `make clean` or a fresh clone.
 - Every test prints `PASS` or `FAIL`, and the run ends with `Total: N, passed: P, failed: F`.
   If any test fails, the command exits with a non-zero status.
-- `make test` runs 96 tests:
-  - 41 hand-verified expected outputs
+- `make test` runs 99 tests:
+  - 42 hand-verified expected outputs
   - 47 invalid inputs, invocations and safety-limit cases
   - 3 generated error cases: too many processes; too many CPU bursts on one 4 MB line;
     an allocation failure forced with `ulimit -v`
+  - 2 output write errors (stdout redirected to `/dev/full`)
   - 4 large generated workloads (2,000 processes) that must succeed
   - the parser test (`tests/test_parser.c`, expected output `tests/expected/parser-sched-io.txt`)
 - Every command must also finish within 30 seconds, or the test fails.
 - `make asan` runs the same tests except the `ulimit -v` one: AddressSanitizer reserves a huge amount
-  of virtual memory and cannot start under `ulimit -v`. So `make asan` reports 95 tests.
+  of virtual memory and cannot start under `ulimit -v`. So `make asan` reports 98 tests.
 - `make asan` builds separate binaries under `build/` (`build/minios-asan`, `build/test_parser-asan`).
   The normal `./minios` is neither replaced nor rebuilt.
   Any sanitizer report (memory error, leak or undefined behavior) makes the affected test fail.
@@ -363,6 +364,115 @@ make
 The test passes when `diff` prints nothing and exits with status 0 (check with `echo $?`).
 Any difference is shown as a unified diff (`-` expected, `+` actual).
 
+### Edge-case test: RR quantum boundaries (`tests/sched-rr-quantum.txt`)
+
+Purpose: check the two RR boundary cases that no other fixture reaches.
+1. A CPU burst ends at the exact tick its quantum expires. The burst completion is handled first
+   (step 2 of [Scheduling Rules](#scheduling-rules)), so the process terminates or starts I/O.
+   It must not be marked `quantum-expired` and must not re-enter READY.
+2. A quantum expires while no other process is READY. The same process is dispatched again at the
+   same tick, and no context switch is counted or drawn (see [Context Switching](#context-switching)).
+
+The fixture is run with quantum 2 and switch cost 1, so every switch is visible as a `CS` segment:
+
+```text
+P1 0 1 4 1 3     # arrives at 0: CPU 4, I/O 1, CPU 3
+P2 1 1 2         # arrives at 1: CPU 2
+```
+
+Hand computation:
+
+| Tick | Event                                                                                  |
+|------|----------------------------------------------------------------------------------------|
+| 0    | P1 arrives and runs (first dispatch, no switch)                                        |
+| 1    | P2 arrives and waits in READY                                                          |
+| 2    | P1 has used its quantum (2 of 4 ticks done) and joins the tail; switch to P2 (CS 2-3)  |
+| 5    | P2 finishes its only burst exactly at quantum expiry: `terminate`, no expiry; switch to P1 (CS 5-6) |
+| 8    | P1 finishes its 4-tick burst exactly at quantum expiry: `io-start` (I/O 8-9), CPU IDLE |
+| 9    | P1 returns from I/O; it was the last process on the CPU, so no switch                  |
+| 11   | P1's quantum expires with nobody else READY: `quantum-expired`, then `dispatch` at 11, no switch |
+| 12   | P1 terminates                                                                          |
+
+- P1: completion 12, turnaround 12 - 0 = 12, waiting 12 - 7 (CPU) - 1 (I/O) = 4 (READY 2-6), response 0
+- P2: completion 5, turnaround 5 - 1 = 4, waiting 4 - 2 = 2 (READY 1-3), response 3 - 1 = 2
+- Averages: waiting (4+2)/2 = 3.00, response (0+2)/2 = 1.00, turnaround (12+4)/2 = 8.00
+- CPU utilization: 9 execution ticks / 12 = 75.00%. Throughput: 2 / 12 × 100 = 16.67
+- Context switches: 2 (ticks 2 and 5). Ticks 9 and 11 give the CPU back to the same process, so no switch.
+- The Gantt chart merges consecutive ticks of the same process, so 9-11 and 11-12 appear as one `[9-12:P1]`.
+
+Run and compare:
+
+```bash
+make
+./minios sched -a rr -q 2 -c 1 --trace tests/sched-rr-quantum.txt | diff -u tests/expected/sched-rr-quantum-rr-q2-c1-trace.txt -
+```
+
+The test passes when `diff` prints nothing and exits with status 0. Expected output
+(`tests/expected/sched-rr-quantum-rr-q2-c1-trace.txt`):
+
+```text
+Gantt (RR):
+ [0-2:P1] [2-3:CS] [3-5:P2] [5-6:CS] [6-8:P1] [8-9:IDLE] [9-12:P1]
+
+PID      Waiting Response  Turnaround  Completion
+P1             4        0          12          12
+P2             2        2           4           5
+Average waiting time: 3.00
+Average response time: 1.00
+Average turnaround time: 8.00
+CPU utilization: 75.00%
+Throughput: 16.67 processes/100 ticks
+Context switches: 2 (cost 1, overhead 2 ticks)
+
+Trace (RR):
+Tick  PID      From        To          Event
+   0  P1       NEW         READY       arrival
+   0  P1       READY       RUNNING     dispatch
+   1  P2       NEW         READY       arrival
+   2  P1       RUNNING     READY       quantum-expired
+   2  P2       -           -           switch-start
+   3  P2       READY       RUNNING     dispatch
+   5  P2       RUNNING     TERMINATED  terminate
+   5  P1       -           -           switch-start
+   6  P1       READY       RUNNING     dispatch
+   8  P1       RUNNING     WAITING     io-start
+   9  P1       WAITING     READY       io-done
+   9  P1       READY       RUNNING     dispatch
+  11  P1       RUNNING     READY       quantum-expired
+  11  P1       READY       RUNNING     dispatch
+  12  P1       RUNNING     TERMINATED  terminate
+```
+
+### Error test: output write failure (`src/main.c`)
+
+Purpose: `src/main.c` flushes stdout at the end and checks `ferror(stdout)`. If the results could not
+be written (for example on a full disk), it must report an error instead of exiting with status 0
+and silently losing the output. Linux provides `/dev/full`, where every write fails with `ENOSPC`.
+
+Two cases are tested:
+- `sched -a fcfs tests/sched-io.txt`: the short output stays in the stdio buffer, so the failure is
+  detected by the final `fflush`.
+- `sched -a fcfs --trace tests/sched-long-line.txt`: about 260 KB of output, so writes already fail
+  while the simulator is printing.
+
+Each case must exit with status 1, write nothing to the captured stdout, and print exactly one stderr line,
+compared byte for byte: `Error writing output`.
+
+Reproduce:
+
+```bash
+make
+./minios sched -a fcfs tests/sched-io.txt > /dev/full
+echo "exit status: $?"
+```
+
+Expected output (the first line is on stderr):
+
+```text
+Error writing output
+exit status: 1
+```
+
 ### All expected-output tests
 
 Every file in `tests/expected/` was computed by hand. `make test` runs all of them:
@@ -386,6 +496,7 @@ Every file in `tests/expected/` was computed by hand. `make test` runs all of th
 | `sched-srtf-srtf-c2-trace.txt` | `./minios sched -a srtf -c 2 --trace tests/sched-srtf.txt` | Arrival during a switch, `switch-cancel` |
 | `sched-io-fcfs-c3-trace.txt` | `./minios sched -a fcfs -c 3 --trace tests/sched-io.txt` | I/O completes in the middle of a switch  |
 | `sched-arrival-burst-fcfs-trace.txt` | `./minios sched -a fcfs --trace tests/sched-arrival-burst.txt` | Arrival and CPU burst completion at the same tick |
+| `sched-rr-quantum-rr-q2-c1-trace.txt` | `./minios sched -a rr -q 2 -c 1 --trace tests/sched-rr-quantum.txt` | Burst ends exactly at quantum expiry; quantum expires with no other READY process (no switch) |
 | `sched-io-fcfs.csv`       | `./minios sched -a fcfs --csv tests/sched-io.txt` | Course CSV example                                     |
 | `sched-arrival-burst-fcfs.csv` | `./minios sched -a fcfs --csv tests/sched-arrival-burst.txt` | PID sorting (input order P2, P1, P3)  |
 | `sched-tie-fcfs.csv`      | `./minios sched -a fcfs --csv tests/sched-tie.txt` | PID sorting (input order P2, P1)                      |
@@ -435,6 +546,8 @@ The covered cases are:
   - 15,000 processes;
   - 1,000,001 CPU bursts.
 - **Allocation failure** under `ulimit -v` (normal build only).
+- **Output write failure:** stdout redirected to `/dev/full`, short and long output. Here stderr must be
+  exactly `Error writing output` (see [Error test: output write failure](#error-test-output-write-failure-srcmainc)).
 - **Invalid input files** in `tests/invalid/`:
 
 | Fixture                | Problem                                               |
@@ -478,7 +591,7 @@ The course guide does not fix these points. Each one is documented in the sectio
   - CPU/I/O bursts, the five process states, context-switch cost.
   - Gantt chart, per-process metrics and averages.
   - `--trace`, `--csv` and `--compare`.
-  - `make test` / `make asan` with 96 automated tests.
+  - `make test` / `make asan` with 99 automated tests.
 - Modules B–D and the capstone: not started.
 
 ## Student Information
