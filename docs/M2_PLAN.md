@@ -6,7 +6,8 @@ Status:
 - **B2 (custom semaphore `csem_t`, producer–consumer): done**, with a *provisional* command syntax.
 - **B3 (dining philosophers: naive with watchdog, ordered, waiter): done**, with a *provisional*
   command syntax.
-- B4, Module C and the variant generator: not implemented yet. The variant generator is
+- **B4 (sleeping barber, personal variant v = 12): done**, with a *provisional* command syntax.
+- Module C and the variant generator: not implemented yet. The variant generator is
   postponed until the exact algorithm of §8 is available.
 
 The detailed course specification for §5, §6 and §8 is still not available. The requirements
@@ -21,7 +22,7 @@ see [Open questions](#open-questions).
 | Module B | B1 | Shared counter, mutex-protected and unsafe modes (**done**) |
 | Module B | B2 | Custom counting semaphore `csem_t` and Producer–Consumer on top of it (**done**) |
 | Module B | B3 | Dining Philosophers: naive, resource ordering, waiter (**done**) |
-| Module B | B4 | Sleeping Barber (assigned variant, v = 12) |
+| Module B | B4 | Sleeping Barber (assigned variant, v = 12) (**done**) |
 | Module C | Banker | Banker's Algorithm (safety check, resource requests) |
 | Module C | Detection | Deadlock detection and recovery |
 | Variant  | Generator | `variant STUDENT_NO`, `variant STUDENT_NO --workload`, `variant STUDENT_NO --refs` (postponed) |
@@ -47,7 +48,7 @@ These points are confirmed and are no longer open questions:
 | B1 | Real pthreads; a mutex-protected mode and an unprotected mode with a deliberate data race. Expected count, actual count and elapsed time are reported (implemented) |
 | B2 | `csem_t` is built from a **mutex and a condition variable** (implemented). The instructor's required test is buffer size 1, two producers, two consumers, with exactly-once checked by comparing all item IDs in the producer and consumer logs (implemented; evidence in `docs/evidence/b2-prodcons-buffer1-p2-c2.txt`) |
 | B3 | Naive mode needs a **watchdog**: after **2 seconds without progress** it prints the forks each philosopher holds and the fork it is waiting for, then ends with **exit status 2** (implemented; evidence in `docs/evidence/b3-philosophers-runs.txt`) |
-| B4 | Must use `csem_t`, **seeded sleeps**, **event logs** and **invariant assertions**, and must end with a final **`VERIFIED`** line |
+| B4 | Must use `csem_t`, **seeded sleeps**, **event logs** and **invariant assertions**, and must end with a final **`VERIFIED`** line (implemented; evidence in `docs/evidence/b4-barber-runs.txt`) |
 | Banker | When several processes can proceed, the one with the **smallest process number** is chosen |
 | Detection | Recovery picks the process holding the **fewest resource units**. On a tie, the **higher PID** is chosen |
 | Variant | `v = student_number % 36`. Our variant is v = 12: HRRN (extra scheduling policy), Sleeping Barber, Buddy System, Clock. The generator's **PRNG algorithm and draw order are not known yet** |
@@ -77,6 +78,7 @@ status.
 minios sync counter [--mode safe|unsafe] [-t threads] [-n increments]
 minios sync prodcons [-p producers] [-c consumers] [-b buffer-size] [-n items]
 minios sync philosophers [--mode naive|ordered|waiter] [-n philosophers] [-m meals]
+minios sync barber [-c customers] [-s chairs] [--seed n] [-w arrival-window-ms] [-t haircut-ms]
 ```
 
 - This syntax is a stand-in until §5 defines the official one.
@@ -107,7 +109,7 @@ src/
 │   ├── csem.h/csem.c   csem_t (mutex + condition variable), reused by B4 (done)
 │   ├── prodcons.c      B2 Producer–Consumer                          (done)
 │   ├── philosophers.c  B3 naive / ordered / waiter + watchdog thread (done)
-│   └── barber.c        B4 Sleeping Barber                            (planned)
+│   └── barber.c        B4 Sleeping Barber                            (done)
 ├── deadlock/           Module C
 │   ├── deadlock.h      entry point(s), matrices / state type         (planned)
 │   ├── cli.c           option parsing                                (planned)
@@ -149,7 +151,7 @@ The rule: add only what every M2 module needs *regardless of how the specificati
 | Error reporting | **Not added** | The one-line `fprintf(stderr, ...); return 1;` convention is enough |
 | Safe memory | **Not added** | Allocations are checked where they happen; `calloc` checks size overflow |
 | Watchdog | **Implemented in B3** (`philosophers.c`) | 2 s without progress → print held/wanted forks → exit 2. Kept local; it moves to a shared module only if B4 needs it |
-| Seeded random numbers | **Planned with B4** for sleeps; generator PRNG **postponed** | B4 needs reproducible sleeps. The variant generator's PRNG must follow §8 exactly, so the two may be different generators |
+| Seeded random numbers | **Added** `util_rand_seed/next/range` (splitmix64, explicit per-thread state) for B4 sleeps; generator PRNG **postponed** | B4 needs reproducible sleeps without shared PRNG state. The variant generator's PRNG must follow §8 exactly, so it may be a different generator |
 
 ### B1 design summary
 
@@ -226,12 +228,32 @@ The rule: add only what every M2 module needs *regardless of how the specificati
   included, and no suppressions. Ordered has an acyclic lock order; waiter takes its forks with
   trylock after an atomic reservation, so there is neither a lock-order cycle nor a data race.
 
+### B4 design summary
+
+- **Threads:** one barber thread, one thread per customer (≤ 62), and main.
+- **Waiting room:** an explicit FIFO queue with `chairs` places under `room_lock`, which also
+  protects the barber's chair, the outcomes, the counters and the event log.
+- **`csem_t` (B2, unchanged):**
+  - `waiting` counts queued customers. The barber blocks on it when the room is empty (no busy
+    waiting), and a customer's post wakes him; a counting semaphore cannot lose that wake-up.
+  - `done[i]` per customer: the barber posts it when that customer's haircut is over.
+- **Leaving:** a customer who finds all chairs taken leaves at once (outcome *left*).
+- **Closing:** after every customer has a final outcome, main sets `closing` and posts `waiting`;
+  the barber logs `CLOSE` and ends.
+- **Errors and the time limit** close all semaphores, so every blocked thread wakes and is joined.
+- **Seeded sleeps:** customer *i* uses its own splitmix64 stream `(seed, i)` for its arrival time
+  and haircut length. No PRNG state is shared. Same seed means same values, but not the same
+  interleaving.
+- **Invariants:** program assertions (waiting ≤ chairs, one customer in the chair, FIFO, no double
+  service, one haircut per served customer) plus a final outcome check; the last line is
+  `VERIFIED` only if everything holds.
+
 ## Development order
 
 ```text
 common (done) ──┬── B1 counter (done)
                 ├── B2 csem_t (done) ── B2 Producer–Consumer (done)
-                │        └──────────── B4 Sleeping Barber (csem_t required)
+                │        └──────────── B4 Sleeping Barber (done)
                 ├── B3 Dining Philosophers + watchdog (done)
                 ├── Module C input parser ── Banker ── Detection / recovery
                 └── Variant generator (postponed: §8 PRNG and draw order unknown)
@@ -239,7 +261,7 @@ common (done) ──┬── B1 counter (done)
                       └── --refs (Module D page references, M3)
 ```
 
-Order: B1 (done) → B2 (done) → B3 (done) → B4 → Banker →
+Order: B1 (done) → B2 (done) → B3 (done) → B4 (done) → Banker →
 Detection/recovery → Variant generator once §8 is available. Module C does not depend on Module B
 and can move earlier if its specification arrives first.
 
@@ -269,14 +291,18 @@ Per area:
     must match the replayed holds/waits and name a real cycle, with exit status 2 after 2 s.
     Ordered and waiter: all meals eaten (2–62 philosophers). Plus invalid arguments,
     thread-creation failure and the time limit (also while threads are blocked).
-  - B4: the `VERIFIED` line; served + turned away = customers; waiting customers never exceed the
-    chairs (checked by the program's own assertions and by the test).
+  - B4 (done): the log replay checks every customer's lifecycle and single outcome, leaving only
+    with a full room, waiting ≤ chairs, FIFO calls, one customer in the chair, SLEEP only when idle
+    and CALL only after a WAKE, CLOSE last, served + left = customers and the final `VERIFIED`.
+    Cases cover low density, a full room, one chair, chairs ≥ customers, 62 customers, seed
+    reproducibility, invalid arguments, thread-creation failure and the time limit; all under TSan.
 - **ThreadSanitizer:** `make tsan` runs safe modes only, and any report fails. Intentionally racy or
   deadlocking modes are kept out: the B1 race has its own experiment (`make tsan-race`), and the
   naive philosophers are never run under TSan.
 - **Evidence:** recorded runs for the final report go to `docs/evidence/`
   (B1: `b1-counter-runs.txt`, `b1-tsan-race.txt`; B2: `b2-prodcons-buffer1-p2-c2.txt`;
-  B3: `b3-philosophers-runs.txt`, `b3-philosophers-tsan.txt`).
+  B3: `b3-philosophers-runs.txt`, `b3-philosophers-tsan.txt`;
+  B4: `b4-barber-runs.txt`, `b4-barber-tsan.txt`).
 
 ### ThreadSanitizer in this environment
 
@@ -329,9 +355,14 @@ These still need the §5, §6 and §8 specification. None of them is guessed in 
 - Whether the waiter should serve requests in FIFO order (starvation freedom); it currently does not.
 
 **B4 – Sleeping Barber**
-- Number of chairs and customers.
-- How the sleeps are seeded: seed option, default seed, PRNG, and sleep ranges.
-- The event log format, which invariants must be asserted, and the exact `VERIFIED` line.
+- Official option names and defaults (current: `-c`, `-s`, `--seed`, `-w`, `-t`; 10 customers,
+  3 chairs, seed 12).
+- The required arrival/haircut model: ours draws each customer's arrival from 0..w ms and its
+  haircut from ⌊t/2⌋..t ms with splitmix64 per customer. §8 may prescribe a PRNG or a derivation
+  from the student number.
+- The required event log format and the exact wording of the final line (ours: `VERIFIED`).
+- Whether more customers than the thread budget allows (62) must be supported, which would need
+  reused customer threads.
 
 **Module C – Banker / Detection**
 - Input file format (Available, Max, Allocation, Request) and validation rules.

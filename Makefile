@@ -10,7 +10,7 @@ TARGET = minios
 # and its headers to HDR; every target below picks them up.
 COMMON_SRC = src/common/util.c
 SCHED_SRC = src/sched/cli.c src/sched/parser.c src/sched/simulator.c src/sched/policies.c src/sched/trace.c src/sched/csv.c src/sched/compare.c
-SYNC_SRC = src/sync/cli.c src/sync/counter.c src/sync/csem.c src/sync/prodcons.c src/sync/philosophers.c
+SYNC_SRC = src/sync/cli.c src/sync/counter.c src/sync/csem.c src/sync/prodcons.c src/sync/philosophers.c src/sync/barber.c
 DEADLOCK_SRC =
 
 SRC = src/main.c $(COMMON_SRC) $(SCHED_SRC) $(SYNC_SRC) $(DEADLOCK_SRC)

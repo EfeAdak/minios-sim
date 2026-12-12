@@ -17,13 +17,15 @@ int sync_command(int argc, char *argv[]);
 
 // Usage texts (after the program name). SYNC_USAGE is the short form shown
 // in the top-level usage line; each subcommand prints its own full form.
-#define SYNC_USAGE "sync counter|prodcons|philosophers [options]"
+#define SYNC_USAGE "sync counter|prodcons|philosophers|barber [options]"
 #define SYNC_COUNTER_USAGE \
     "sync counter [--mode safe|unsafe] [-t threads] [-n increments]"
 #define SYNC_PRODCONS_USAGE \
     "sync prodcons [-p producers] [-c consumers] [-b buffer-size] [-n items]"
 #define SYNC_PHILOSOPHERS_USAGE \
     "sync philosophers [--mode naive|ordered|waiter] [-n philosophers] [-m meals]"
+#define SYNC_BARBER_USAGE \
+    "sync barber [-c customers] [-s chairs] [--seed n] [-w arrival-window-ms] [-t haircut-ms]"
 
 // Wall-clock budget for the threaded part of a sync run. Workers stop
 // when it is used up and the run is reported as an error. It leaves room
@@ -247,5 +249,82 @@ int phil_run(const PhilConfig *config, PhilResult *result,
              char *error, size_t error_size);
 
 void phil_free_result(PhilResult *result);
+
+// ---- B4: sleeping barber -----------------------------------------------
+
+#define BARBER_DEFAULT_CUSTOMERS 10
+#define BARBER_DEFAULT_CHAIRS 3
+#define BARBER_DEFAULT_SEED 12
+#define BARBER_DEFAULT_WINDOW_MS 50
+#define BARBER_DEFAULT_HAIRCUT_MS 5
+// Customers + barber + main must stay within MINIOS_MAX_THREADS.
+#define BARBER_MAX_CUSTOMERS (MINIOS_MAX_THREADS - 2)
+#define BARBER_MAX_CHAIRS BARBER_MAX_CUSTOMERS
+// Worst case: window + every customer served one after another at the
+// longest haircut = 5 s + 62 x 200 ms = 17.4 s, inside the time budget.
+#define BARBER_MAX_WINDOW_MS 5000
+#define BARBER_MAX_HAIRCUT_MS 200
+
+typedef struct {
+    int customers;     // 1 .. BARBER_MAX_CUSTOMERS, one thread each
+    int chairs;        // waiting-room chairs, 1 .. BARBER_MAX_CHAIRS
+    int seed;          // 0 .. INT_MAX
+    int window_ms;     // arrivals spread over 0 .. window_ms after start
+    int haircut_ms;    // haircut length drawn from haircut_ms/2 .. haircut_ms
+} BarberConfig;
+
+typedef enum {
+    BARBER_EV_SLEEP,    // barber: no customer, blocks (value: unused)
+    BARBER_EV_ARRIVE,   // customer arrives (value: planned arrival ms)
+    BARBER_EV_WAIT,     // customer takes a chair (value: customers waiting)
+    BARBER_EV_WAKE,     // customer wakes the sleeping barber
+    BARBER_EV_LEAVE,    // customer finds every chair taken and leaves
+                        // (value: customers waiting)
+    BARBER_EV_CALL,     // barber takes the oldest waiting customer
+                        // (value: customers still waiting)
+    BARBER_EV_START,    // haircut starts (value: haircut ms)
+    BARBER_EV_FINISH,   // haircut ends
+    BARBER_EV_DEPART,   // customer leaves with a haircut
+    BARBER_EV_CLOSE     // barber woken for closing, terminates
+} BarberEventType;
+
+typedef struct {
+    BarberEventType type;
+    int customer;          // -1 for barber-only events (SLEEP, CLOSE)
+    int value;
+    long long time_ns;     // since the start of the run
+} BarberEvent;
+
+typedef enum { BARBER_PENDING, BARBER_SERVED, BARBER_LEFT } BarberOutcome;
+
+typedef struct {
+    BarberEvent *events;       // in the order they happened
+    size_t event_count;
+
+    BarberOutcome *outcome;    // per customer
+    int *haircuts;             // per customer: haircuts received
+    int served;
+    int left;
+    int sleeps;                // times the barber went to sleep
+    int wakeups;               // times a customer woke the barber
+    int max_waiting;           // most customers in the waiting room
+    long long invariant_checks;  // all passed (a failure aborts the run)
+    long long elapsed_ns;
+} BarberResult;
+
+// Runs one barber thread and one thread per customer. Customer i sleeps a
+// seeded random 0..window_ms after the start, then arrives; its haircut
+// length is also drawn from its own seeded stream (seed, i), so a seed
+// always gives the same arrival and haircut values, while the thread
+// interleaving still varies.
+// Returns 0 when the run completed (verify the result fields), or -1 with
+// a one-line message for invalid parameters, out of memory, thread
+// creation, semaphore/mutex errors, a violated invariant or the time
+// limit. Every thread is joined and every resource released either way;
+// free the result with barber_free_result() after a 0 return.
+int barber_run(const BarberConfig *config, BarberResult *result,
+               char *error, size_t error_size);
+
+void barber_free_result(BarberResult *result);
 
 #endif

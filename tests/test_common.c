@@ -85,6 +85,37 @@ static void test_time(void) {
           "sleep_ms(0) and sleep_ms(-5) return immediately");
 }
 
+// Seeded PRNG: reproducible per (seed, stream), different streams and
+// seeds diverge, and util_rand_range stays inside its bounds.
+static void test_rand(void) {
+    unsigned long long a = util_rand_seed(12, 3), b = util_rand_seed(12, 3);
+    int same = 1;
+
+    for (int i = 0; i < 100; ++i)
+        same = same && util_rand_next(&a) == util_rand_next(&b);
+    check(same, "rand: same seed and stream give the same sequence");
+
+    unsigned long long s1 = util_rand_seed(12, 3), s2 = util_rand_seed(12, 4);
+    unsigned long long s3 = util_rand_seed(13, 3);
+    unsigned long long x1 = util_rand_next(&s1);
+    check(x1 != util_rand_next(&s2) && x1 != util_rand_next(&s3),
+          "rand: another stream or seed gives a different sequence");
+
+    unsigned long long r = util_rand_seed(1, 0);
+    int in_range = 1, seen[5] = { 0 };
+
+    for (int i = 0; i < 1000; ++i) {
+        int v = util_rand_range(&r, 3, 7);
+        in_range = in_range && v >= 3 && v <= 7;
+        if (v >= 3 && v <= 7)
+            seen[v - 3] = 1;
+    }
+
+    check(in_range && seen[0] && seen[1] && seen[2] && seen[3] && seen[4],
+          "rand_range(3, 7): 1000 draws all in range, every value drawn");
+    check(util_rand_range(&r, 5, 5) == 5, "rand_range(5, 5) == 5");
+}
+
 // Thread budget: MINIOS_MAX_WORKER_THREADS workers (plus main) update a
 // mutex-protected counter and read the clock concurrently. Under `make tsan`
 // this must produce no report.
@@ -134,6 +165,7 @@ static void test_threads(void) {
 int main(void) {
     test_parse_int();
     test_time();
+    test_rand();
     test_threads();
 
     printf("Total: %d, passed: %d, failed: %d\n", pass + fail, pass, fail);

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Module B tests (B1 shared counter, B2 producer-consumer, B3 dining
-# philosophers). Started by `make test`,
+# philosophers, B4 sleeping barber). Started by `make test`,
 # `make asan` and `make tsan`. Direct use after `make`:
 #     bash tests/run-sync-tests.sh
 #
@@ -264,6 +264,73 @@ run "$MINIOS" sync philosophers
 check_phil ordered 5 3 verified
 report $? "(philosophers) defaults: ordered -n 5 -m 3 [$checked]"
 
+# ---- B4 sleeping barber ----
+# Every run's log is replayed by tests/check-barber-log.awk: per-customer
+# state machine and exactly one outcome (served or left), leaving only with
+# a full room, waiting <= chairs, FIFO calls, one customer in the chair,
+# SLEEP only when idle and CALL only after a WAKE, CLOSE last, seeded value
+# ranges, served + left = customers, summary lines, last line VERIFIED.
+# Barber has no unsafe mode: every case also runs under TSan.
+check_barber() {   # check_barber <C> <S> <seed> <W> <T>; sets $checked
+    checked=""
+    [ "$status" -eq 0 ] && [ ! -s "$err_file" ] && in_time && ! sanitizer_report || return 1
+    checked=$(awk -v C="$1" -v S="$2" -v SEED="$3" -v W="$4" -v T="$5" \
+                  -f tests/check-barber-log.awk "$out_file") || return 1
+    [ "${checked%% *}" = OK ]
+}
+
+field() {   # field <name> -> value from $checked ("served=3" -> 3)
+    local f=" $checked "
+    f=${f#* $1=}
+    echo "${f%% *}"
+}
+
+# customers chairs seed window haircut | extra condition | what it covers
+barber_cases=(
+    "10 3 12 50 5|true|defaults"
+    "6 3 3 400 2|[ \$(field sleeps) -ge 2 ] && [ \$(field wakeups) -ge 1 ]|low density: the barber sleeps and is woken"
+    "20 2 5 0 20|[ \$(field left) -ge 1 ] && [ \$(field max_waiting) -eq 2 ]|crowd: the room fills up and customers leave"
+    "8 1 9 20 6|[ \$(field max_waiting) -le 1 ]|a single waiting chair"
+    "1 1 1 0 1|[ \$(field served) -eq 1 ]|one customer"
+    "15 15 4 0 3|[ \$(field left) -eq 0 ]|chairs >= customers: nobody can be turned away"
+    "30 5 21 100 4|true|30 customers, 5 chairs"
+    "62 10 6 50 2|true|62 customers + barber + main = 64 threads"
+)
+
+for entry in "${barber_cases[@]}"; do
+    IFS='|' read -r params cond what <<< "$entry"
+    read -r c s seed w t <<< "$params"
+    run "$MINIOS" sync barber -c "$c" -s "$s" --seed "$seed" -w "$w" -t "$t"
+    check_barber "$c" "$s" "$seed" "$w" "$t" && eval "$cond"
+    report $? "(barber) -c $c -s $s --seed $seed -w $w -t $t: $what [$checked]"
+done
+
+# Defaults (10 customers, 3 chairs, seed 12, 50 ms window, 5 ms haircuts).
+run "$MINIOS" sync barber
+check_barber 10 3 12 50 5
+report $? "(barber) defaults [$checked]"
+
+# Seeded sleeps: the same seed gives every customer the same planned
+# arrival and haircut length (the event order may still differ); another
+# seed gives different values. 10 chairs, so every customer is served.
+barber_plan() {   # per-customer "planned arrival / haircut" lines, by ID
+    awk '$5 == "ARRIVE" { split($6, a, "="); arr[substr($4, 2) + 0] = a[2] }
+         $5 == "START"  { split($7, h, "="); cut[substr($6, 2) + 0] = h[2] }
+         END { for (i = 0; i < 10; i++) print "C" i, arr[i], cut[i] }' "$1"
+}
+run "$MINIOS" sync barber -c 10 -s 10 --seed 7 -w 30 -t 8
+check_barber 10 10 7 30 8 && barber_plan "$out_file" > "$tmpdir/plan1"
+ok1=$?
+run "$MINIOS" sync barber -c 10 -s 10 --seed 7 -w 30 -t 8
+check_barber 10 10 7 30 8 && barber_plan "$out_file" > "$tmpdir/plan2"
+ok2=$?
+run "$MINIOS" sync barber -c 10 -s 10 --seed 8 -w 30 -t 8
+check_barber 10 10 8 30 8 && barber_plan "$out_file" > "$tmpdir/plan3"
+ok3=$?
+[ $ok1 -eq 0 ] && [ $ok2 -eq 0 ] && [ $ok3 -eq 0 ] &&
+    cmp -s "$tmpdir/plan1" "$tmpdir/plan2" && ! cmp -s "$tmpdir/plan1" "$tmpdir/plan3"
+report $? "(barber) seeded sleeps: seed 7 twice gives identical arrival/haircut values, seed 8 different"
+
 # ---- invalid invocations: exit 1, empty stdout, one exact stderr line ----
 # expected stderr | minios arguments ("Usage: *" = any usage line)
 errors=(
@@ -316,6 +383,22 @@ errors=(
     "Usage: *|sync philosophers -m"
     "Usage: *|sync philosophers -p 3"
     "Usage: *|sync philosophers extra"
+    # B4 sleeping barber
+    "Invalid customer count (must be 1-62)|sync barber -c 0"
+    "Invalid customer count (must be 1-62)|sync barber -c 63"
+    "Invalid customer count (must be 1-62)|sync barber -c many"
+    "Invalid chair count (must be 1-62)|sync barber -s 0"
+    "Invalid chair count (must be 1-62)|sync barber -s 63"
+    "Invalid seed (must be 0-2147483647)|sync barber --seed -1"
+    "Invalid seed (must be 0-2147483647)|sync barber --seed 2147483648"
+    "Invalid arrival window (must be 0-5000 ms)|sync barber -w -1"
+    "Invalid arrival window (must be 0-5000 ms)|sync barber -w 5001"
+    "Invalid haircut time (must be 1-200 ms)|sync barber -t 0"
+    "Invalid haircut time (must be 1-200 ms)|sync barber -t 201"
+    "Usage: *|sync barber -c"
+    "Usage: *|sync barber --seed"
+    "Usage: *|sync barber -m 3"
+    "Usage: *|sync barber extra"
 )
 
 for entry in "${errors[@]}"; do
@@ -329,15 +412,16 @@ done
 # The top-level usage line lists every command, on one line.
 run "$MINIOS"
 check_error "Usage: *" && grep -qF " sched [" "$err_file" &&
-    grep -qF " sync counter|prodcons|philosophers [options]" "$err_file"
+    grep -qF " sync counter|prodcons|philosophers|barber [options]" "$err_file"
 report $? "(error) no command: one usage line listing sched and sync"
 
 # An unknown sync subcommand lists every subcommand on one line.
 run "$MINIOS" sync bogus
 check_error "Usage: *" && grep -qF " sync counter [" "$err_file" &&
     grep -qF " sync prodcons [" "$err_file" &&
-    grep -qF " sync philosophers [" "$err_file"
-report $? "(error) sync bogus: one usage line listing counter, prodcons and philosophers"
+    grep -qF " sync philosophers [" "$err_file" &&
+    grep -qF " sync barber [" "$err_file"
+report $? "(error) sync bogus: one usage line listing counter, prodcons, philosophers and barber"
 
 # pthread_create failure: with 30 MB of address space only a few 8 MB
 # thread stacks fit. The threads already started must be released and
@@ -363,6 +447,12 @@ if [ -z "$SANITIZER" ]; then
         check_error "philosophers: could not create thread: *" && [ "$elapsed" -le 5 ]
         report $? "(error) philosophers --mode $mode thread creation failure: started threads stop, no deadlock"
     done
+
+    # B4: customers already waiting for a haircut and the barber blocked on
+    # the waiting-room semaphore are released; one error line, no hang.
+    run bash -c 'ulimit -v 30000 && exec "$0" sync barber -c 62 -s 62 -w 0 -t 50' "$MINIOS"
+    check_error "barber: could not create thread: *" && [ "$elapsed" -le 5 ]
+    report $? "(error) barber thread creation failure: blocked threads released, no deadlock"
 fi
 
 # Time-limit backstop: a build whose budget is 200 ms must stop its workers
@@ -391,6 +481,13 @@ if [ -n "$TIMELIMIT_MINIOS" ]; then
     run "$TIMELIMIT_MINIOS" sync philosophers --mode naive -n 5 -m 3
     check_error "philosophers: time limit exceeded (200 ms)" && [ "$elapsed" -le 5 ]
     report $? "(error) philosophers naive time budget used up while blocked: process ends, no hang"
+
+    # B4: 62 customers served one after another at 100-200 ms each need
+    # several seconds; with 200 ms, waiting customers and the barber stop
+    # and are joined.
+    run "$TIMELIMIT_MINIOS" sync barber -c 62 -s 62 -w 0 -t 200
+    check_error "barber: time limit exceeded (200 ms)" && [ "$elapsed" -le 5 ]
+    report $? "(error) barber time budget used up: waiting customers and barber stop, run reported as error"
 fi
 
 echo "Total: $((pass + fail)), passed: $pass, failed: $fail"

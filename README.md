@@ -28,6 +28,7 @@ make
 ./minios sync counter [--mode safe|unsafe] [-t threads] [-n increments]   # provisional, see Module B1
 ./minios sync prodcons [-p producers] [-c consumers] [-b buffer-size] [-n items]   # provisional, see Module B2
 ./minios sync philosophers [--mode naive|ordered|waiter] [-n philosophers] [-m meals]   # provisional, see Module B3
+./minios sync barber [-c customers] [-s chairs] [--seed n] [-w arrival-window-ms] [-t haircut-ms]   # provisional, see Module B4
 ```
 
 The scheduling policy defaults to `fcfs`. The `-q` option (default `4`) is only accepted with `-a rr`.
@@ -56,13 +57,13 @@ Examples:
 | Path | Contents |
 |------|----------|
 | `src/main.c` | Command table: dispatches `minios <command> ...` to its module and prints the top-level usage line |
-| `src/common/` | Course-wide limits (64 threads, 30 s) and shared helpers: integer parsing, monotonic clock, sleep |
+| `src/common/` | Course-wide limits (64 threads, 30 s) and shared helpers: integer parsing, monotonic clock, sleep, seeded PRNG |
 | `src/sched/` | Module A (CPU scheduling); `cli.c` parses the `sched` options |
-| `src/sync/` | Module B (synchronization): `cli.c` parses `sync` options, `counter.c` is B1, `csem.[ch]` is the custom semaphore, `prodcons.c` is B2, `philosophers.c` is B3 |
+| `src/sync/` | Module B (synchronization): `cli.c` parses `sync` options, `counter.c` is B1, `csem.[ch]` is the custom semaphore, `prodcons.c` is B2, `philosophers.c` is B3, `barber.c` is B4 |
 | `src/deadlock/` | Module C (Milestone 2, planned) |
 | `tests/` | Test scripts, unit tests, input fixtures and hand-computed expected outputs |
 | `docs/M2_PLAN.md` | Milestone 2 plan: architecture, dependencies, test strategy, open questions |
-| `docs/evidence/` | Recorded runs for the final report (B1 counter runs, TSan race experiment, B2 buffer-1 test, B3 philosophers runs and TSan results) |
+| `docs/evidence/` | Recorded runs for the final report (B1 counter runs, TSan race experiment, B2 buffer-1 test, B3 philosophers and B4 barber runs and TSan results) |
 
 ## Scheduling Rules
 
@@ -795,6 +796,139 @@ Both safe modes run under `make tsan` with **every** TSan check on, the lock-ord
   (`docs/evidence/b3-philosophers-tsan.txt`).
 - The naive mode is not run under TSan, because it deadlocks by design.
 
+## Module B4: Sleeping Barber
+
+Our personal variant (v = 12) is the Sleeping Barber problem.
+
+> **Provisional interface.** The detailed specification (§5/§8) is not available yet. The command
+> syntax, the option set, the arrival and haircut model and the output format below are interim
+> design decisions. They live in `src/sync/cli.c`; the threaded code is `src/sync/barber.c`.
+
+```bash
+./minios sync barber [-c customers] [-s chairs] [--seed n] [-w arrival-window-ms] [-t haircut-ms]
+```
+
+| Option | Meaning | Default | Accepted values |
+|--------|---------|---------|-----------------|
+| `-c` | Customers (one real POSIX thread each) | `10` | 1–62 (62 customers + barber + main = 64 threads) |
+| `-s` | Chairs in the waiting room | `3` | 1–62 |
+| `--seed` | Seed for the simulated arrival times and haircut lengths | `12` | 0–2147483647 |
+| `-w` | Arrivals are spread over 0 … *w* ms after the start | `50` | 0–5000 |
+| `-t` | Longest haircut; each haircut takes ⌊*t*/2⌋ … *t* ms (at least 1) | `5` | 1–200 |
+
+### The problem
+
+A barber shop has one barber, one barber chair and a waiting room with a fixed number of chairs:
+- When there are no customers, the barber sleeps in his chair.
+- An arriving customer who finds the barber asleep wakes him.
+- If the barber is busy, the customer sits down in a free waiting chair.
+- If every waiting chair is taken, the customer leaves without a haircut.
+- When the barber finishes a haircut, he takes the next waiting customer. If nobody is waiting,
+  he goes back to sleep.
+
+The difficulty is to coordinate this without races or lost wake-ups:
+- two customers must not take the same last chair;
+- a customer must not sit down just as the barber decides to sleep and then never be served;
+- the barber must not cut two customers at once;
+- the barber must not spin in a loop checking for customers (busy waiting).
+
+### How it is implemented
+
+- **Threads:** one barber thread and one thread per customer.
+- **Waiting room:** an explicit FIFO queue of customer IDs with `-s` places. It is protected by
+  the mutex `room_lock`, which also protects the barber's chair, every customer's outcome, the
+  counters and the event log.
+- **Sleeping without busy waiting:** `waiting` is a `csem_t` (the B2 semaphore, reused unchanged)
+  that counts customers in the queue.
+  - When the queue is empty, the barber logs `SLEEP` and blocks in `csem_timedwait(&waiting)`.
+  - A customer who sits down posts `waiting`, which wakes him. If the barber was asleep, that
+    customer also logs `WAKE`.
+  - The semaphore counts posts, so a wake-up cannot be lost: even if the customer posts before
+    the barber blocks, the wait returns at once.
+- **Haircut finished:** `done[i]` is a `csem_t` per customer. Customer *i* blocks on it while
+  waiting and while in the chair; the barber posts it when the haircut is over.
+- **Customer:** sleeps until its seeded arrival time, then, under `room_lock`:
+  - if all chairs are taken: `LEAVE`, and the outcome is *left*;
+  - otherwise: it joins the queue (`WAIT`), wakes the barber if he sleeps (`WAKE`), posts
+    `waiting` and waits on `done[i]`. When it is released it logs `DEPART`, and the outcome is
+    *served*.
+- **Barber:** wakes, takes the **oldest** waiting customer (`CALL`), cuts (`START` … `FINISH`, a
+  seeded duration), posts that customer's `done` semaphore, and repeats.
+- **Closing:** after every customer thread has finished, which means every customer has its
+  final outcome, the main thread sets `closing` and posts `waiting` once more. The barber wakes,
+  finds the room empty, logs `CLOSE` and terminates, and the main thread joins him.
+- **Errors and the time limit** (25 s, `SYNC_TIME_LIMIT_MS`) close every semaphore. All blocked
+  threads wake with `ECANCELED` and are joined; no thread is left blocked. The slowest valid run
+  (62 customers served one by one at 200 ms) stays under 17.4 s.
+
+**Seeded sleeps.** Customer *i* draws its arrival time and its haircut length from its own PRNG
+stream, `util_rand_seed(seed, i)` (splitmix64 with an explicit per-thread state). No PRNG state
+is shared between threads.
+- The same seed always gives each customer the same arrival time and haircut length.
+- That does **not** make the run deterministic: the order in which threads are scheduled, and
+  therefore the exact event order, can still differ between runs with the same seed.
+- This generator is only for simulated durations. It is not the variant generator's algorithm,
+  which §8 will define.
+
+Example (real output, `docs/evidence/b4-barber-runs.txt`):
+
+```text
+$ ./minios sync barber -c 10 -s 3 --seed 12 -w 50 -t 5
+Sleeping barber: 10 customers, 3 waiting chairs, seed 12, arrivals within 50 ms, haircuts 2-5 ms
+Events:
+     1      0.093 ms BARBER  SLEEP
+     2      9.404 ms C9      ARRIVE  planned=9ms
+     3      9.404 ms C9      WAIT    waiting=1/3
+     4      9.405 ms C9      WAKE    barber
+     5      9.522 ms BARBER  CALL    C9 waiting=0/3
+     6      9.523 ms BARBER  START   C9 haircut=4ms
+     7     11.209 ms C1      ARRIVE  planned=11ms
+     8     11.210 ms C1      WAIT    waiting=1/3
+     9     13.657 ms BARBER  FINISH  C9
+    10     13.721 ms BARBER  CALL    C1 waiting=0/3
+     ...
+Customers: 10 (served 10, left 0)
+Served: C0 C1 C2 C3 C4 C5 C6 C7 C8 C9
+Left:
+Barber: 10 haircuts, one customer in the chair at a time; slept 4 times, woken 3 times by a customer
+Most customers waiting: 2 of 3 chairs
+Invariant checks: 50 passed (waiting <= chairs; one customer in the chair; FIFO; one outcome per customer)
+Elapsed time: 52.465 ms
+VERIFIED
+```
+
+When the room is full, customers leave (`-c 20 -s 2 -w 0 -t 20`):
+
+```text
+     6      0.153 ms C1      WAIT    waiting=2/2
+     7      0.155 ms C2      ARRIVE  planned=0ms
+     8      0.155 ms C2      LEAVE   waiting=2/2
+```
+
+In the recorded runs the barber slept one time more than customers woke him. His last sleep ends
+with the closing post from the main thread, not with a customer.
+
+### Invariants and verification
+
+Checked by the program under `room_lock` (a violation stops the run with an error):
+- the number of waiting customers is never above the number of chairs;
+- only one customer is in the barber's chair at a time;
+- the barber calls waiting customers in FIFO order;
+- no customer is served twice;
+- a customer departs only after exactly one haircut.
+
+Checked after the run (`src/sync/cli.c`):
+- served + left = customers;
+- every customer has exactly one final outcome;
+- every served customer had exactly one haircut, and every customer who left had none.
+
+Only if all of this holds is the **last line `VERIFIED`**. Otherwise the last line starts with
+`FAILED`, `barber: verification failed` goes to stderr, and the exit status is 1. `VERIFIED` is
+never printed for a failed run.
+
+The independent checker `tests/check-barber-log.awk` replays the event log and checks all of this
+again. See [Module B4 tests](#module-b4-tests).
+
 ## Testing
 
 ### Running the tests
@@ -811,9 +945,10 @@ make tsan-race   # controlled experiment: the unsafe counter's data race (plus c
   If any test fails, the command exits with a non-zero status.
 - `make test` runs four suites:
   - `tests/run-sched-tests.sh` (Module A, 99 tests);
-  - `tests/run-sync-tests.sh` (Module B, 90 tests, see [Module B1 tests](#module-b1-tests),
-    [Module B2 tests](#module-b2-tests) and [Module B3 tests](#module-b3-tests));
-  - `tests/test_common.c` (19 checks);
+  - `tests/run-sync-tests.sh` (Module B, 117 tests, see [Module B1 tests](#module-b1-tests),
+    [Module B2 tests](#module-b2-tests), [Module B3 tests](#module-b3-tests) and
+    [Module B4 tests](#module-b4-tests));
+  - `tests/test_common.c` (23 checks);
   - `tests/test_csem.c` (semaphore unit test, 23 checks).
 - The Module A suite has 99 tests:
   - 42 hand-verified expected outputs
@@ -823,22 +958,24 @@ make tsan-race   # controlled experiment: the unsafe counter's data race (plus c
   - 2 output write errors (stdout redirected to `/dev/full`)
   - 4 large generated workloads (2,000 processes) that must succeed
   - the parser test (`tests/test_parser.c`, expected output `tests/expected/parser-sched-io.txt`)
-- The common-helper unit test (`tests/test_common.c`, 19 checks) covers integer parsing, the
-  monotonic clock and sleep, and 62 worker threads (the most allowed next to main and a watchdog)
-  updating a mutex-protected counter.
+- The common-helper unit test (`tests/test_common.c`, 23 checks) covers integer parsing, the
+  monotonic clock and sleep, and the seeded PRNG (same seed and stream give the same sequence,
+  values stay in range). It also runs 62 worker threads (the most allowed next to main and a
+  watchdog) updating a mutex-protected counter.
 - Every command must also finish within 30 seconds, or the test fails.
 - `make asan` runs the same tests except the `ulimit -v` ones: AddressSanitizer reserves a huge amount
   of virtual memory and cannot start under `ulimit -v`. It also skips the B1/B2 time-limit tests,
-  which need the separate 200 ms build. So `make asan` reports 98 (Module A), 82 (Module B), 19 and 23 tests.
+  which need the separate 200 ms build. So `make asan` reports 98 (Module A), 107 (Module B), 23 and 23 tests.
 - `make asan` builds separate binaries under `build/` (`build/minios-asan`, `build/test_parser-asan`).
   The normal `./minios` is neither replaced nor rebuilt.
   Any sanitizer report (memory error, leak or undefined behavior) makes the affected test fail.
 - `make asan` also runs the unit tests (`build/test_common-asan`, `build/test_csem-asan`).
 - `make tsan` runs, against `build/minios-tsan`:
-  - the threaded common-helper test (19 checks);
+  - the threaded common-helper test (23 checks);
   - the semaphore unit test (23 checks);
-  - the Module B suite in safe-only mode (77 tests): every safe counter case, every
-    producer–consumer case, every ordered and waiter philosophers case and every error case, but
+  - the Module B suite in safe-only mode (102 tests): every safe counter case, every
+    producer–consumer case, every ordered and waiter philosophers case, every barber case and
+    every error case, but
     no unsafe counter run and no naive (deadlocking) philosophers run. Every TSan check is on,
     including the lock-order (potential deadlock) detector, and nothing is suppressed.
   Any TSan report makes a test fail. See [ThreadSanitizer on WSL2](#threadsanitizer-on-wsl2).
@@ -991,6 +1128,58 @@ Checking that the tests catch real bugs:
 | Log with a `GRANT` the philosopher never asked for, overlapping a neighbour's grant | Checker: `P1 granted forks without asking` |
 | Watchdog report line altered (`waits for no fork`) | Checker: report differs from the replayed holds/waits |
 | Reported cycle altered (`P0 -> P2 -> P0`) | Checker: `P0 does not wait for a fork held by P2` |
+
+### Module B4 tests
+
+No test requires a fixed event order. Every run's output is replayed by the independent checker
+`tests/check-barber-log.awk`, which checks:
+- **Customer lifecycle:** every customer follows `ARRIVE → LEAVE` or
+  `ARRIVE → WAIT [→ WAKE] → CALL → START → FINISH → DEPART`, and reaches exactly one final outcome.
+- **Waiting room:** a `LEAVE` happens only when all chairs are taken. The waiting count never
+  exceeds the chairs, and every printed waiting count matches the replayed queue.
+- **FIFO:** the barber calls customers in the order they sat down.
+- **One chair:** `START` only with an empty chair, and `FINISH` by the customer in it. So one
+  customer is served at a time, and nobody twice.
+- **Sleeping barber:** `SLEEP` only with an empty room and chair. After a `SLEEP`, the barber calls
+  nobody until a customer's `WAKE`. A `WAKE` happens only while he sleeps, right after that
+  customer sat down.
+- **Closing:** `CLOSE` is the last event, after every customer's final outcome.
+- **Seeded values** lie in their ranges. Served + left = customers. The summary lines (counts,
+  served/left lists, sleeps, wake-ups, most waiting) match. The last line is `VERIFIED`.
+
+Cases (all of them also run under TSan, since the barber has no unsafe mode):
+- the defaults (10 customers, 3 chairs);
+- **low density** (6 customers over 400 ms, 1–2 ms haircuts): the barber must sleep at least twice
+  and be woken at least once;
+- **a full room** (20 customers arriving at once, 2 chairs, 10–20 ms haircuts): at least one
+  customer must leave, and the room must reach 2 of 2;
+- **a single waiting chair** (`-s 1`);
+- **one customer**;
+- **chairs ≥ customers** (15 and 15): nobody may be turned away;
+- 30 customers with 5 chairs;
+- **the thread limit**: 62 customers + barber + main = 64;
+- **seeded sleeps**: seed 7 twice gives every customer identical arrival and haircut values, and
+  seed 8 gives different ones;
+- **invalid invocations (15)**: counts of 0, 63 or non-numeric; a seed below 0 or above `INT_MAX`;
+  window and haircut limits; a missing value; an unknown option or extra argument;
+- **thread creation failure** under `ulimit -v 30000` (normal build only): customers already waiting
+  and the barber blocked on `waiting` are released; one error line within 5 s;
+- **time limit** (`build/minios-timelimit`, 200 ms): 62 customers needing 100–200 ms haircuts must
+  stop with `barber: time limit exceeded (200 ms)` within 5 s, every thread joined.
+
+The low-density and full-room conditions rely on timing margins (arrivals hundreds of milliseconds
+apart, or 20 threads arriving within a haircut of at least 10 ms). They passed in every run so far,
+but they are timing assumptions, not guarantees. The invariant and outcome checks do not depend on
+timing.
+
+Checking that the tests catch real bugs:
+
+| Injected bug | Detected by |
+|--------------|-------------|
+| A customer sits down even when the room is full | Program invariant, 3 of 3 runs: `more customers waiting than chairs` |
+| The barber serves the newest waiting customer (LIFO) | Program invariant, 3 of 3 runs: `waiting customers not served in FIFO order` |
+| A `WAKE` line removed from the log | Checker: `barber calls C9 while asleep (no WAKE)` |
+| The last line changed to `FAILED` | Checker: `last line is not VERIFIED` |
 
 ### ThreadSanitizer on WSL2
 
@@ -1288,7 +1477,8 @@ The course guide does not fix these points. Each one is documented in the sectio
   - B2 (custom semaphore `csem_t`, producer–consumer) is done, with a provisional command syntax.
   - B3 (dining philosophers: naive with watchdog, ordered, waiter) is done, with a provisional
     command syntax.
-  - B4, Module C and the variant generator are not implemented yet.
+  - B4 (sleeping barber, personal variant) is done, with a provisional command syntax.
+  - Module C and the variant generator are not implemented yet.
 - Module D and the capstone: not started.
 
 ## Student Information

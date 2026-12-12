@@ -4,6 +4,7 @@
 //   minios sync counter [--mode safe|unsafe] [-t threads] [-n increments]
 //   minios sync prodcons [-p producers] [-c consumers] [-b buffer-size] [-n items]
 //   minios sync philosophers [--mode naive|ordered|waiter] [-n philosophers] [-m meals]
+//   minios sync barber [-c customers] [-s chairs] [--seed n] [-w arrival-window-ms] [-t haircut-ms]
 // Only this file knows the syntax and the output layout.
 
 #include "sync.h"
@@ -449,6 +450,155 @@ static int philosophers_command(int argc, char *argv[]) {
     return 0;
 }
 
+static void print_barber_event(size_t index, const BarberEvent *e, int chairs) {
+    printf("%6zu %10.3f ms ", index, e->time_ns / 1e6);
+
+    switch (e->type) {
+    case BARBER_EV_SLEEP:  printf("BARBER  SLEEP\n"); break;
+    case BARBER_EV_CLOSE:  printf("BARBER  CLOSE\n"); break;
+    case BARBER_EV_CALL:
+        printf("BARBER  CALL    C%d waiting=%d/%d\n", e->customer, e->value, chairs);
+        break;
+    case BARBER_EV_START:
+        printf("BARBER  START   C%d haircut=%dms\n", e->customer, e->value);
+        break;
+    case BARBER_EV_FINISH: printf("BARBER  FINISH  C%d\n", e->customer); break;
+    case BARBER_EV_ARRIVE:
+        printf("C%-6d ARRIVE  planned=%dms\n", e->customer, e->value);
+        break;
+    case BARBER_EV_WAIT:
+        printf("C%-6d WAIT    waiting=%d/%d\n", e->customer, e->value, chairs);
+        break;
+    case BARBER_EV_WAKE:   printf("C%-6d WAKE    barber\n", e->customer); break;
+    case BARBER_EV_LEAVE:
+        printf("C%-6d LEAVE   waiting=%d/%d\n", e->customer, e->value, chairs);
+        break;
+    case BARBER_EV_DEPART: printf("C%-6d DEPART  served\n", e->customer); break;
+    }
+}
+
+static int barber_command(int argc, char *argv[]) {
+    BarberConfig config = {
+        BARBER_DEFAULT_CUSTOMERS, BARBER_DEFAULT_CHAIRS, BARBER_DEFAULT_SEED,
+        BARBER_DEFAULT_WINDOW_MS, BARBER_DEFAULT_HAIRCUT_MS
+    };
+    char message[96];
+
+    for (int i = 3; i < argc; ++i) {
+        int rc;
+
+        if (strcmp(argv[i], "-c") == 0) {
+            snprintf(message, sizeof message,
+                     "Invalid customer count (must be 1-%d)", BARBER_MAX_CUSTOMERS);
+            rc = option_value(argc, argv, &i, 1, BARBER_MAX_CUSTOMERS,
+                              &config.customers, message);
+        } else if (strcmp(argv[i], "-s") == 0) {
+            snprintf(message, sizeof message,
+                     "Invalid chair count (must be 1-%d)", BARBER_MAX_CHAIRS);
+            rc = option_value(argc, argv, &i, 1, BARBER_MAX_CHAIRS,
+                              &config.chairs, message);
+        } else if (strcmp(argv[i], "--seed") == 0) {
+            snprintf(message, sizeof message,
+                     "Invalid seed (must be 0-%d)", INT_MAX);
+            rc = option_value(argc, argv, &i, 0, INT_MAX, &config.seed, message);
+        } else if (strcmp(argv[i], "-w") == 0) {
+            snprintf(message, sizeof message,
+                     "Invalid arrival window (must be 0-%d ms)", BARBER_MAX_WINDOW_MS);
+            rc = option_value(argc, argv, &i, 0, BARBER_MAX_WINDOW_MS,
+                              &config.window_ms, message);
+        } else if (strcmp(argv[i], "-t") == 0) {
+            snprintf(message, sizeof message,
+                     "Invalid haircut time (must be 1-%d ms)", BARBER_MAX_HAIRCUT_MS);
+            rc = option_value(argc, argv, &i, 1, BARBER_MAX_HAIRCUT_MS,
+                              &config.haircut_ms, message);
+        } else {
+            rc = 2;
+        }
+
+        if (rc == 1)
+            return 1;
+        if (rc == 2)
+            return usage_of(argv[0], SYNC_BARBER_USAGE);
+    }
+
+    BarberResult r;
+    char error[160];
+
+    if (barber_run(&config, &r, error, sizeof error) != 0) {
+        fprintf(stderr, "%s\n", error);
+        return 1;
+    }
+
+    int n = config.customers;
+    int low = config.haircut_ms / 2 > 0 ? config.haircut_ms / 2 : 1;
+
+    printf("Sleeping barber: %d customer%s, %d waiting chair%s, seed %d, "
+           "arrivals within %d ms, haircuts %d-%d ms\n",
+           n, n == 1 ? "" : "s", config.chairs, config.chairs == 1 ? "" : "s",
+           config.seed, config.window_ms, low, config.haircut_ms);
+    printf("Events:\n");
+
+    for (size_t i = 0; i < r.event_count; ++i)
+        print_barber_event(i + 1, &r.events[i], config.chairs);
+
+    // Verification of the final state: every customer exactly one outcome,
+    // served customers exactly one haircut, customers who left none.
+    int outcomes_ok = r.served + r.left == n;
+    int served_seen = 0, left_seen = 0;
+
+    for (int i = 0; i < n; ++i) {
+        if (r.outcome[i] == BARBER_SERVED) {
+            ++served_seen;
+            outcomes_ok = outcomes_ok && r.haircuts[i] == 1;
+        } else if (r.outcome[i] == BARBER_LEFT) {
+            ++left_seen;
+            outcomes_ok = outcomes_ok && r.haircuts[i] == 0;
+        } else {
+            outcomes_ok = 0;
+        }
+    }
+
+    outcomes_ok = outcomes_ok && served_seen == r.served && left_seen == r.left;
+
+    printf("Customers: %d (served %d, left %d)\n", n, r.served, r.left);
+    printf("Served:");
+    for (int i = 0; i < n; ++i)
+        if (r.outcome[i] == BARBER_SERVED)
+            printf(" C%d", i);
+    printf("\nLeft:");
+    for (int i = 0; i < n; ++i)
+        if (r.outcome[i] == BARBER_LEFT)
+            printf(" C%d", i);
+    printf("\n");
+    printf("Barber: %d haircut%s, one customer in the chair at a time; "
+           "slept %d time%s, woken %d time%s by a customer\n",
+           r.served, r.served == 1 ? "" : "s", r.sleeps,
+           r.sleeps == 1 ? "" : "s", r.wakeups, r.wakeups == 1 ? "" : "s");
+    printf("Most customers waiting: %d of %d chairs\n", r.max_waiting,
+           config.chairs);
+    printf("Invariant checks: %lld passed (waiting <= chairs; one customer in "
+           "the chair; FIFO; one outcome per customer)\n", r.invariant_checks);
+    printf("Elapsed time: %.3f ms\n", r.elapsed_ns / 1e6);
+
+    // The last line is VERIFIED only when every check passed.
+    printf("%s\n", outcomes_ok ? "VERIFIED"
+                               : "FAILED: customer outcomes do not add up");
+
+    barber_free_result(&r);
+
+    if (fflush(stdout) != 0 || ferror(stdout)) {
+        fprintf(stderr, "Error writing output\n");
+        return 1;
+    }
+
+    if (!outcomes_ok) {
+        fprintf(stderr, "barber: verification failed\n");
+        return 1;
+    }
+
+    return 0;
+}
+
 int sync_command(int argc, char *argv[]) {
     if (argc >= 3 && strcmp(argv[2], "counter") == 0)
         return counter_command(argc, argv);
@@ -459,8 +609,11 @@ int sync_command(int argc, char *argv[]) {
     if (argc >= 3 && strcmp(argv[2], "philosophers") == 0)
         return philosophers_command(argc, argv);
 
+    if (argc >= 3 && strcmp(argv[2], "barber") == 0)
+        return barber_command(argc, argv);
+
     fprintf(stderr, "Usage: %s " SYNC_COUNTER_USAGE " | %s "
-            SYNC_PRODCONS_USAGE " | %s " SYNC_PHILOSOPHERS_USAGE "\n",
-            argv[0], argv[0], argv[0]);
+            SYNC_PRODCONS_USAGE " | %s " SYNC_PHILOSOPHERS_USAGE " | %s "
+            SYNC_BARBER_USAGE "\n", argv[0], argv[0], argv[0], argv[0]);
     return 1;
 }

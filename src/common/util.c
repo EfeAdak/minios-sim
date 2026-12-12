@@ -34,6 +34,31 @@ long long util_monotonic_ns(void) {
     return (long long)now.tv_sec * 1000000000LL + now.tv_nsec;
 }
 
+// Initial state for stream `stream` (for example a customer number) of a
+// run seeded with `seed`: different streams get unrelated sequences.
+unsigned long long util_rand_seed(unsigned long long seed,
+                                  unsigned long long stream) {
+    unsigned long long state = seed ^ (stream * 0xD1B54A32D192ED03ULL);
+
+    util_rand_next(&state);   // mix once so nearby seeds diverge at once
+    return state;
+}
+
+// splitmix64 (Steele, Lea, Flood 2014).
+unsigned long long util_rand_next(unsigned long long *state) {
+    unsigned long long z = (*state += 0x9E3779B97F4A7C15ULL);
+
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
+}
+
+int util_rand_range(unsigned long long *state, int lo, int hi) {
+    unsigned long long span = (unsigned long long)(hi - lo) + 1;
+
+    return lo + (int)(util_rand_next(state) % span);
+}
+
 int util_sleep_ms(long ms) {
     if (ms <= 0)
         return 0;

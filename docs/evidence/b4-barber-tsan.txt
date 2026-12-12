@@ -1,0 +1,29 @@
+B4 sleeping barber: ThreadSanitizer evidence
+===========================================
+Date:      2026-12-12 17:34 +0300
+System:    Ubuntu 24.04.1 LTS, WSL2 kernel 6.6.87.2-microsoft-standard-WSL2
+Compiler:  gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, -g -O1 -fsanitize=thread
+Launch:    setarch x86_64 -R (WSL2 start-up workaround, see README); no system setting changed.
+Options:   TSAN_OPTIONS=halt_on_error=1:exitcode=66 only; every TSan check on, no suppressions.
+
+1) Clean suite: make tsan (barber cases; the barber has no unsafe mode)
+-----------------------------------------------------------------------
+Total: 23, passed: 23, failed: 0
+Total: 23, passed: 23, failed: 0
+PASS  (barber) -c 10 -s 3 --seed 12 -w 50 -t 5: defaults [OK served=10 left=0 sleeps=4 wakeups=3 max_waiting=2]
+PASS  (barber) -c 6 -s 3 --seed 3 -w 400 -t 2: low density: the barber sleeps and is woken [OK served=6 left=0 sleeps=7 wakeups=6 max_waiting=1]
+PASS  (barber) -c 20 -s 2 --seed 5 -w 0 -t 20: crowd: the room fills up and customers leave [OK served=3 left=17 sleeps=2 wakeups=1 max_waiting=2]
+PASS  (barber) -c 8 -s 1 --seed 9 -w 20 -t 6: a single waiting chair [OK served=5 left=3 sleeps=3 wakeups=2 max_waiting=1]
+PASS  (barber) -c 1 -s 1 --seed 1 -w 0 -t 1: one customer [OK served=1 left=0 sleeps=2 wakeups=1 max_waiting=1]
+PASS  (barber) -c 15 -s 15 --seed 4 -w 0 -t 3: chairs >= customers: nobody can be turned away [OK served=15 left=0 sleeps=2 wakeups=1 max_waiting=13]
+PASS  (barber) -c 30 -s 5 --seed 21 -w 100 -t 4: 30 customers, 5 chairs [OK served=30 left=0 sleeps=6 wakeups=5 max_waiting=4]
+PASS  (barber) -c 62 -s 10 --seed 6 -w 50 -t 2: 62 customers + barber + main = 64 threads [OK served=40 left=22 sleeps=2 wakeups=1 max_waiting=10]
+PASS  (barber) defaults [OK served=10 left=0 sleeps=6 wakeups=5 max_waiting=2]
+PASS  (barber) seeded sleeps: seed 7 twice gives identical arrival/haircut values, seed 8 different
+Total: 102, passed: 102, failed: 0
+
+2) Repeated runs under TSan (5 each; exit 66 would mean a TSan report)
+---------------------------------------------------------------------
+  sync barber -c 10 -s 3 --seed 12 -w 50 -t 5: exit statuses: 0 0 0 0 0   (runs with a TSan report: 0; last line: VERIFIED)
+  sync barber -c 20 -s 2 --seed 5 -w 0 -t 20: exit statuses: 0 0 0 0 0   (runs with a TSan report: 0; last line: VERIFIED)
+  sync barber -c 62 -s 10 --seed 6 -w 50 -t 2: exit statuses: 0 0 0 0 0   (runs with a TSan report: 0; last line: VERIFIED)
