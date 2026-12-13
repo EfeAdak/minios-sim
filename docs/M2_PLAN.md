@@ -7,16 +7,53 @@ Status:
 - **B3 (dining philosophers: naive with watchdog, ordered, waiter): done**, with a *provisional*
   command syntax.
 - **B4 (sleeping barber, personal variant v = 12): done**, with a *provisional* command syntax.
-- **C1 (Banker's algorithm): done**, with a *provisional* input and output format (§6 missing).
+- **C1 (Banker's algorithm): done**, with a *provisional* input and output format (not yet
+  aligned with §6).
 - **C2 (deadlock detection and recovery): done**, with a *provisional* input and output format
-  (§6 missing).
-- The variant generator: not implemented yet. It is postponed until the exact algorithm of §8 is
-  available.
+  (not yet aligned with §6).
+- **Variant generator (§8): done**, implemented exactly as specified. It reproduces the
+  specification's check case byte for byte.
 
-The detailed course specification for §5, §6 and §8 is still not available. The requirements
-known from the course guide are listed under [Known requirements](#known-requirements-from-the-course-guide).
-Everything else (command syntax, input/output formats, the generator algorithm) is **not** guessed;
-see [Open questions](#open-questions).
+The detailed course specification is now available in Classroom. Its update of 1 December 2026
+removed the fixed milestone and final deadlines, and the goal is full compliance.
+
+- **§8 (variant generator)** is implemented from it, to the letter.
+- **Modules B and C** were written before the specification was available, so they still use
+  the provisional syntax and formats described below. **Module A** (M1) has not been compared
+  with the current specification yet. Aligning A, B and C is done in **separate, later
+  stages**. Until then, their *provisional* notes and the B/C entries under
+  [Open questions](#open-questions) stay as they are.
+- The requirements that were known earlier from the course guide are listed under
+  [Known requirements](#known-requirements-from-the-course-guide).
+
+## Remaining tasks
+
+Every M2 feature is implemented; what remains is compliance with the specification and the
+submission. The tasks below are done in this order, each as a separate stage with its own review
+and commit. None of them has been started.
+
+1. **Module B compliance (§5).** Align the `sync` command syntax, options, defaults, outputs and
+   event logs of B1–B4 with the specification. Then update `tests/run-sync-tests.sh`, the awk log
+   checkers, the evidence files and the README, and settle the B entries under
+   [Open questions](#open-questions).
+2. **Module C compliance (§6).** Replace the provisional Banker and detection input formats,
+   output layouts and process numbering with the official ones. Only `bank_input.c`,
+   `detect_input.c` and `cli.c` should need to change, not `banker.c` or `detect.c`. Then:
+   - reproduce the §6 worked check byte for byte;
+   - make the personal Banker request prediction by hand before running the program;
+   - update the expected files, keeping the Issue #4 rollback regression and the C2 tests;
+   - settle the C entries under [Open questions](#open-questions).
+3. **Module A compliance.** Compare the M1 scheduler (`sched`) with the current specification,
+   and fix any difference in commands, input format, output or metrics. This is the one stage
+   that may change M1 behaviour on purpose. Every such change must be listed, and its expected
+   files updated deliberately; everything else must stay byte for byte identical.
+4. **M2 final review and clean-clone check.**
+   - Review the README, this plan and the evidence files against the code.
+   - Run `make clean`, `make`, `make test`, `make asan` and `make tsan` in a fresh clone of
+     `origin/main`, with zero warnings and every test passing.
+   - Confirm that no real student number is anywhere in the repository or its history.
+5. **`m2` tag and Classroom submission**, only after step 4 passes. Leave `m1` (`2a29011`)
+   untouched.
 
 ## Scope
 
@@ -28,7 +65,7 @@ see [Open questions](#open-questions).
 | Module B | B4 | Sleeping Barber (assigned variant, v = 12) (**done**) |
 | Module C | Banker | Banker's Algorithm (safety check, resource requests) (**done**) |
 | Module C | Detection | Deadlock detection and recovery (**done**) |
-| Variant  | Generator | `variant STUDENT_NO`, `variant STUDENT_NO --workload`, `variant STUDENT_NO --refs` (postponed) |
+| Variant  | Generator | `variant STUDENT_NO`, `variant STUDENT_NO --workload`, `variant STUDENT_NO --refs` (**done**, §8) |
 
 ## Project rules that shape the design
 
@@ -39,7 +76,8 @@ see [Open questions](#open-questions).
 - Every command finishes on its own within 30 seconds.
 - No `sudo`, `fork`, `exec`, kernel modules or system setting changes.
 - Invalid arguments: exactly one stderr line, nothing on stdout, exit status 1 (same contract as M1).
-- M1 behaviour stays byte-for-byte identical.
+- M1 behaviour stays byte-for-byte identical, except for deliberate, listed changes in the
+  Module A compliance stage (see [Remaining tasks](#remaining-tasks)).
 - Safe synchronization modes must pass ThreadSanitizer.
 
 ## Known requirements (from the course guide)
@@ -54,7 +92,7 @@ These points are confirmed and are no longer open questions:
 | B4 | Must use `csem_t`, **seeded sleeps**, **event logs** and **invariant assertions**, and must end with a final **`VERIFIED`** line (implemented; evidence in `docs/evidence/b4-barber-runs.txt`) |
 | Banker | Command `./minios deadlock bank`. Compute Available and Need, check the initial state (safe sequence or UNSAFE), at **every step choose the smallest eligible process number**, process requests in file order with four outcomes (granted, exceeds need, resources unavailable, unsafe); only granted requests change the state (implemented) |
 | Detection | Command `./minios deadlock detect`. Find the deadlocked set from Available, Allocation and **Request**; print **NO DEADLOCK** when it is empty. Otherwise the victim is the deadlocked process holding the **fewest resource units**; on a tie, the **higher PID**. Release the victim's resources, run detection again, and repeat until no deadlock remains, printing every recovery step (implemented) |
-| Variant | `v = student_number % 36`. Our variant is v = 12: HRRN (extra scheduling policy), Sleeping Barber, Buddy System, Clock. The generator's **PRNG algorithm and draw order are not known yet** |
+| Variant | §8.1: `v = N mod 36`, where N is the decimal value of the student number; scheduler `v % 3` (hrrn, lottery, mlfq), sync `(v/3) % 3` (rw, barber, smokers), allocator `(v/9) % 2` (next, buddy), replacement `(v/18) % 2` (clock, lfu). Our variant is v = 12: hrrn, barber, buddy, clock. §8.2: the mandatory `gen_seed`/`gen_next` generator and the exact draw order for `--workload` (8 processes) and `--refs` (30 pages); check case N = 220201047 (implemented) |
 
 ## Architecture
 
@@ -70,6 +108,7 @@ status.
 | `sched` | `sched_command()` in `src/sched/cli.c` (moved unchanged from the old `main()`) | `SCHED_USAGE` in `src/sched/sched.h` |
 | `sync`  | `sync_command()` in `src/sync/cli.c` | `SYNC_USAGE` in `src/sync/sync.h` |
 | `deadlock` | `deadlock_command()` in `src/deadlock/cli.c` | `DEADLOCK_USAGE` in `src/deadlock/deadlock.h` |
+| `variant` | `variant_command()` in `src/variant/cli.c` | `VARIANT_USAGE` in `src/variant/variant.h` |
 
 - With a missing or unknown command, `main()` prints **one** usage line built from every row,
   separated by ` | `. The `sched` command's own messages and outputs are unchanged.
@@ -139,24 +178,28 @@ src/
 │   ├── banker.h/.c     state, safety check, requests (no I/O)        (done)
 │   ├── detect_input.c  provisional detection input parser            (done)
 │   └── detect.h/.c     C2 detection, victim, recovery (no I/O)       (done)
-└── variant/
-    └── variant.c       personal variant generator                    (postponed)
+└── variant/            personal data generator (§8)
+    ├── variant.h       entry point and usage                         (done)
+    ├── cli.c           `variant` arguments and output                (done)
+    ├── generate.h/.c   variant, workload, references (no I/O)        (done)
+    └── gen.h/gen.c     §8.2 gen_seed/gen_next, unchanged             (done)
 ```
 
 `src/mem/` and `src/run/` belong to M3/capstone and are left untouched.
 
 ### Makefile
 
-- Sources are grouped per module: `COMMON_SRC`, `SCHED_SRC`, `SYNC_SRC`, `DEADLOCK_SRC`.
+- Sources are grouped per module: `COMMON_SRC`, `SCHED_SRC`, `SYNC_SRC`, `DEADLOCK_SRC`,
+  `VARIANT_SRC`.
   `SRC` and every target are derived from these variables.
 - `LDLIBS` is empty. `-lm` is added only when a module first uses libm.
 
 | Target | Builds | Runs |
 |--------|--------|------|
 | `make` | `./minios` | — |
-| `make test` | `./minios`, `build/test_parser`, `build/test_common`, `build/test_csem`, `build/test_banker`, `build/test_detect`, `build/minios-timelimit` (200 ms sync budget) | sched, sync (with the time-limit tests) and deadlock suites (with the Banker and detection unit tests), common and csem unit tests |
+| `make test` | `./minios`, `build/test_parser`, `build/test_common`, `build/test_csem`, `build/test_banker`, `build/test_detect`, `build/test_variant`, `build/minios-timelimit` (200 ms sync budget) | sched, sync (with the time-limit tests), deadlock (with the Banker and detection unit tests) and variant (with its unit test) suites, common and csem unit tests |
 | `make asan` | ASan/UBSan versions under `build/` | the same suites (without the `ulimit` and time-limit tests) |
-| `make tsan` | `build/minios-tsan`, `build/test_common-tsan`, `build/test_csem-tsan` | common and csem unit tests, and the sync suite with `SAFE_ONLY=1`, under TSan (Module C has no threads) |
+| `make tsan` | `build/minios-tsan`, `build/test_common-tsan`, `build/test_csem-tsan` | common and csem unit tests, and the sync suite with `SAFE_ONLY=1`, under TSan (Module C and the variant generator have no threads) |
 | `make tsan-race` | `build/minios-tsan` | `tests/tsan-race-experiment.sh`: TSan **must** report the unsafe counter's race; ordered and waiter philosophers must be clean (shown for contrast) |
 | `make clean` | — | removes `./minios` and `build/` |
 
@@ -174,7 +217,7 @@ The rule: add only what every M2 module needs *regardless of how the specificati
 | Error reporting | **Not added** | The one-line `fprintf(stderr, ...); return 1;` convention is enough |
 | Safe memory | **Not added** | Allocations are checked where they happen; `calloc` checks size overflow |
 | Watchdog | **Implemented in B3** (`philosophers.c`) | 2 s without progress → print held/wanted forks → exit 2. Kept local; it moves to a shared module only if B4 needs it |
-| Seeded random numbers | **Added** `util_rand_seed/next/range` (splitmix64, explicit per-thread state) for B4 sleeps; generator PRNG **postponed** | B4 needs reproducible sleeps without shared PRNG state. The variant generator's PRNG must follow §8 exactly, so it may be a different generator |
+| Seeded random numbers | **Added** `util_rand_seed/next/range` (splitmix64, explicit per-thread state) for B4 sleeps. The §8.2 generator is **separate**, in `src/variant/gen.c` | B4 needs reproducible sleeps without shared PRNG state. The variant generator's PRNG must follow §8.2 exactly (one static LCG state), so the two are never mixed |
 
 ### B1 design summary
 
@@ -329,6 +372,42 @@ The rule: add only what every M2 module needs *regardless of how the specificati
   - invalid inputs and CLI errors; a 100 × 20 ring; an allocation failure under `ulimit -v`;
   - 9 injected bugs, all caught.
 
+### Variant generator design summary (§8)
+
+- **`gen.c`:** the specification's `gen_seed`/`gen_next`, copied without any change. It has one
+  static `uint32_t` state, so it is not thread-safe. It is never mixed with the splitmix64
+  helper of B4.
+- **`generate.c`** (no I/O, all `uint32_t`):
+  - `variant_of(N)`: v = N mod 36 and the four names, from lookup tables indexed by the §8.1
+    formulas.
+  - `variant_workload(N)`: `gen_seed(N)`; then for P1..P8, in this order: arrival +=
+    `gen_next(4)`, priority = `gen_next(5)`, count = 1 + 2·`gen_next(3)`, each burst = 1 +
+    `gen_next(8)`. The arrival is at most 24, so it cannot overflow.
+  - `variant_refs(N)`: `gen_seed(N)`; 30 × `gen_next(8)`.
+  - Every call reseeds, so the order of the calls never matters.
+- **`cli.c`:** `variant STUDENT_NO [--workload | --refs]`.
+  - STUDENT_NO must be digits only, with a value in 0..4294967295. It is parsed in `uint64_t`
+    with an overflow check, then used as the `uint32_t` seed. Anything else is rejected with
+    one stderr line, not truncated.
+  - A missing number, an unknown or repeated option, extra arguments, or both options → usage
+    error.
+- **Output:**
+  - The workload is the Module A input format (`P<i> arrival priority bursts`, CPU first, odd
+    count), so `sched` reads it directly.
+  - The references are one line of 30 values.
+  - The info layout is not prescribed by §8. Ours is `v = <v>` followed by
+    `<scheduler>, <sync>, <allocator>, <replacement>`, mirroring how the specification writes its
+    check case (documented in the README).
+- **Tests:**
+  - the specification's check case, byte for byte;
+  - an independent bash implementation of §8, which first reproduces the check case and then
+    supplies the expected output for all 36 variants and for 10 made-up numbers, boundaries
+    included;
+  - structure checks (8 processes, ranges, 30 references); reproducibility; the bit-31 seed
+    mask; acceptance by `sched`; invalid and overflowing numbers; argument errors;
+  - a unit test with a hand-written table of all 36 variants.
+  - No real student number is used anywhere.
+
 ## Development order
 
 ```text
@@ -337,14 +416,15 @@ common (done) ──┬── B1 counter (done)
                 │        └──────────── B4 Sleeping Barber (done)
                 ├── B3 Dining Philosophers + watchdog (done)
                 ├── Module C input parser ── Banker (done) ── Detection / recovery (done)
-                └── Variant generator (postponed: §8 PRNG and draw order unknown)
-                      ├── --workload (presumably the Module A input format)
-                      └── --refs (Module D page references, M3)
+                └── Variant generator (done, §8)
+                      ├── --workload (Module A input format)
+                      └── --refs (page references for Module D, M3)
 ```
 
 Order: B1 (done) → B2 (done) → B3 (done) → B4 (done) → Banker (done) →
-Detection/recovery (done) → Variant generator once §8 is available. Module C does not depend on Module B
-and can move earlier if its specification arrives first.
+Detection/recovery (done) → Variant generator (done). Next, as separate stages, see
+[Remaining tasks](#remaining-tasks): Module B compliance → Module C compliance → Module A
+compliance → final review and clean-clone check → `m2` tag and submission.
 
 ## Test strategy
 
@@ -406,7 +486,9 @@ Ubuntu 24.04.1, GCC 13.3, WSL2 kernel 6.6.87.2:
 
 ## Open questions
 
-These still need the §5, §6 and §8 specification. None of them is guessed in the code.
+These were written before the specification was available. The B and C entries are to be
+settled against §5 and §6 in the separate compliance stage; until then none of them is guessed
+in the code. The §8 entries are resolved (see the end of this list).
 
 **General**
 - The official command names and option syntax for Module B and Module C. The current
@@ -465,8 +547,12 @@ These still need the §5, §6 and §8 specification. None of them is guessed in 
 - Whether "units held" means the sum over all resource types (ours) or some weighting.
 
 **Variant generator (§8)**
-- The PRNG algorithm, its seed derivation and the draw order. The mapping
-  `v = student_number % 36` is known.
-- Validation of `STUDENT_NO` (digits only? fixed length?).
-- Output format of `variant STUDENT_NO`, `--workload` and `--refs`.
-- The student number must never be committed. Tests will use made-up numbers.
+
+Resolved by the specification: the mapping, the generator, the draw order, the workload format,
+the one-line references and the check case. Remaining interpretations:
+- The exact line layout of `variant STUDENT_NO` is not prescribed. Ours is `v = <v>`, then
+  `<scheduler>, <sync>, <allocator>, <replacement>`.
+- The accepted range of `STUDENT_NO`. Ours is digits only, with a value in 0..4294967295 (the
+  seed is a `uint32_t`). Longer numbers are rejected, not reduced.
+- The student number must never be committed. Tests use the specification's check case and
+  made-up numbers only.

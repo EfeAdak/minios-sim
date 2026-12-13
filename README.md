@@ -31,6 +31,7 @@ make
 ./minios sync barber [-c customers] [-s chairs] [--seed n] [-w arrival-window-ms] [-t haircut-ms]   # provisional, see Module B4
 ./minios deadlock bank <input-file>   # provisional input format, see Module C1
 ./minios deadlock detect <input-file>   # provisional input format, see Module C2
+./minios variant STUDENT_NO [--workload | --refs]   # specification §8, see Variant Generator
 ```
 
 The scheduling policy defaults to `fcfs`. The `-q` option (default `4`) is only accepted with `-a rr`.
@@ -63,6 +64,7 @@ Examples:
 | `src/sched/` | Module A (CPU scheduling); `cli.c` parses the `sched` options |
 | `src/sync/` | Module B (synchronization): `cli.c` parses `sync` options, `counter.c` is B1, `csem.[ch]` is the custom semaphore, `prodcons.c` is B2, `philosophers.c` is B3, `barber.c` is B4 |
 | `src/deadlock/` | Module C (deadlock management): `banker.c` is the C1 algorithm and `detect.c` the C2 detection and recovery algorithm; `bank_input.c` and `detect_input.c` are the provisional input parsers, sharing the line reader `input.c`; `cli.c` is the `deadlock` command |
+| `src/variant/` | Personal variant generator (specification §8): `gen.c` is the specification's PRNG, unchanged; `generate.c` computes the variant, workload and references; `cli.c` is the `variant` command |
 | `tests/` | Test scripts, unit tests, input fixtures and hand-computed expected outputs |
 | `docs/M2_PLAN.md` | Milestone 2 plan: architecture, dependencies, test strategy, open questions |
 | `docs/evidence/` | Recorded runs for the final report (B1 counter runs, TSan race experiment, B2 buffer-1 test, B3 philosophers and B4 barber runs and TSan results, C2 detection and recovery runs) |
@@ -869,8 +871,8 @@ is shared between threads.
 - The same seed always gives each customer the same arrival time and haircut length.
 - That does **not** make the run deterministic: the order in which threads are scheduled, and
   therefore the exact event order, can still differ between runs with the same seed.
-- This generator is only for simulated durations. It is not the variant generator's algorithm,
-  which §8 will define.
+- This generator is only for simulated durations. It is not the variant generator's algorithm
+  (§8.2, `src/variant/gen.c`).
 
 Example (real output, `docs/evidence/b4-barber-runs.txt`):
 
@@ -1207,6 +1209,119 @@ Result: deadlock resolved after 1 recovery step, terminated: P4
 - `docs/evidence/c2-detect-runs.txt` records this run and a run with **two recovery steps**
   (`detect-multi.txt`), each with its step-by-step hand computation.
 
+## Variant Generator
+
+The personal variant, the personal scheduling workload and the personal page reference string
+are generated as specified in §8 of the course specification:
+
+```bash
+./minios variant STUDENT_NO              # v and the four assigned variants
+./minios variant STUDENT_NO --workload   # personal Module A workload (8 processes)
+./minios variant STUDENT_NO --refs       # personal page reference string (30 pages, one line)
+```
+
+`STUDENT_NO` is the student number. Its decimal value *N* is used, and it must be written with
+digits only (no sign, spaces or other characters). Leading zeros are accepted. The value must be
+in 0..4294967295, because the generator's seed is a `uint32_t`; larger values are rejected, not
+silently truncated. Invalid input gives one stderr line and exit status 1:
+
+```text
+Invalid student number '12a': expected a decimal integer in 0..4294967295
+Usage: ./minios variant STUDENT_NO [--workload | --refs]
+```
+
+The second line is printed for a missing `STUDENT_NO`, an unknown option, extra arguments, or
+both `--workload` and `--refs`. **Real student numbers are never stored in this repository.**
+The tests use the specification's check case (220201047) and made-up numbers only.
+
+### Variant (§8.1)
+
+v = *N* mod 36, and the four assignments follow from it (integer division):
+
+| Area | Rule | 0 | 1 | 2 |
+|------|------|---|---|---|
+| Extra scheduler | v % 3 | `hrrn` | `lottery` | `mlfq` |
+| Extra synchronization | (v / 3) % 3 | `rw` | `barber` | `smokers` |
+| Extra allocator | (v / 9) % 2 | `next` | `buddy` | |
+| Extra page replacement | (v / 18) % 2 | `clock` | `lfu` | |
+
+The specification does not prescribe the exact layout of this output. We print `v = <v>` and
+then the four names in the order above, separated by commas, as the specification writes its
+check case:
+
+```text
+$ ./minios variant 220201047
+v = 27
+hrrn, rw, buddy, lfu
+```
+
+### Generator (§8.2)
+
+The specification's generator is implemented **exactly as given**, in `src/variant/gen.c`:
+
+```c
+static uint32_t x;
+void gen_seed(uint32_t seed) { x = seed & 0x7fffffff; }
+uint32_t gen_next(uint32_t k) {
+    x = (x * 1103515245u + 12345u) & 0x7fffffff;
+    return (x >> 16) % k;
+}
+```
+
+- It is separate from the splitmix64 PRNG of `src/common/util.h`, which is used only for the B4
+  sleeps.
+- It keeps one static state, so it is not thread-safe. Every generation starts with
+  `gen_seed(N)`.
+- Only the low 31 bits of *N* reach the seed, so *N* and *N* + 2³¹ give the same workload and
+  references (but can have different v).
+
+**Workload** (`--workload`): `gen_seed(N)`, arrival = 0, then for P1 … P8, in exactly this order:
+1. arrival += `gen_next(4)`;
+2. priority = `gen_next(5)`;
+3. count = 1 + 2 · `gen_next(3)` (so 1, 3 or 5 bursts);
+4. each burst = 1 + `gen_next(8)`.
+
+Each line is `PID arrival priority bursts`, the Module A input format. Bursts alternate CPU, I/O,
+CPU, …, and the count is odd, so the output can be given directly to `./minios sched`:
+
+```bash
+./minios variant STUDENT_NO --workload > my-workload.txt
+./minios sched -a fcfs my-workload.txt
+```
+
+**References** (`--refs`): `gen_seed(N)` again, then 30 × `gen_next(8)` (pages 0..7), on one line
+separated by single spaces.
+
+### Check case (§8)
+
+The specification's check case is reproduced byte for byte (`tests/expected/variant-check-*.txt`):
+
+```text
+$ ./minios variant 220201047 --workload
+P1 0 4 3
+P2 2 0 5 6 7
+P3 2 3 6 3 4
+P4 4 2 4
+P5 5 0 3 8 7 4 4
+P6 6 4 5
+P7 7 0 1 2 7
+P8 9 4 2 5 7 3 2
+$ ./minios variant 220201047 --refs
+4 6 7 2 2 1 4 4 5 6 4 2 2 5 2 3 6 0 0 3 5 1 0 2 7 6 3 3 1 3
+```
+
+### Architecture
+
+| File | Role |
+|------|------|
+| `src/variant/gen.h`, `gen.c` | §8.2 generator, unchanged |
+| `src/variant/generate.h`, `generate.c` | `variant_of`, `variant_workload`, `variant_refs`: computation only (no I/O), all in `uint32_t` |
+| `src/variant/variant.h`, `cli.c` | `variant` command: argument checks and output |
+
+- The command is one row of the command table in `src/main.c`.
+- It needs no input file.
+- Modules A, B and C are unchanged.
+
 ## Testing
 
 ### Running the tests
@@ -1221,13 +1336,15 @@ make tsan-race   # controlled experiment: the unsafe counter's data race (plus c
 - All targets build what they need, so they also work right after `make clean` or a fresh clone.
 - Every test prints `PASS` or `FAIL`, and each suite ends with `Total: N, passed: P, failed: F`.
   If any test fails, the command exits with a non-zero status.
-- `make test` runs five suites:
+- `make test` runs six suites:
   - `tests/run-sched-tests.sh` (Module A, 99 tests);
   - `tests/run-sync-tests.sh` (Module B, 117 tests, see [Module B1 tests](#module-b1-tests),
     [Module B2 tests](#module-b2-tests), [Module B3 tests](#module-b3-tests) and
     [Module B4 tests](#module-b4-tests));
   - `tests/run-deadlock-tests.sh` (Module C, 68 tests including the Banker and detection unit
     tests, see [Module C1 tests](#module-c1-tests) and [Module C2 tests](#module-c2-tests));
+  - `tests/run-variant-tests.sh` (variant generator, 55 tests including its unit test, see
+    [Variant generator tests](#variant-generator-tests));
   - `tests/test_common.c` (23 checks);
   - `tests/test_csem.c` (semaphore unit test, 23 checks).
 - The Module A suite has 99 tests:
@@ -1246,9 +1363,9 @@ make tsan-race   # controlled experiment: the unsafe counter's data race (plus c
 - `make asan` runs the same tests except the `ulimit -v` ones: AddressSanitizer reserves a huge amount
   of virtual memory and cannot start under `ulimit -v`. It also skips the B1/B2 time-limit tests,
   which need the separate 200 ms build. So `make asan` reports 98 (Module A), 107 (Module B),
-  66 (Module C), 23 and 23 tests.
-- `make tsan` covers the threaded code only. Module C creates no threads, so it is checked by
-  `make test` and `make asan`.
+  66 (Module C), 55 (variant generator), 23 and 23 tests.
+- `make tsan` covers the threaded code only. Module C and the variant generator create no
+  threads, so they are checked by `make test` and `make asan`.
 - `make asan` builds separate binaries under `build/` (`build/minios-asan`, `build/test_parser-asan`).
   The normal `./minios` is neither replaced nor rebuilt.
   Any sanitizer report (memory error, leak or undefined behavior) makes the affected test fail.
@@ -1667,6 +1784,41 @@ the suite run without the `ulimit` tests):
 | Victim's units not given back to Available | 5 expected outputs, the ring and 12 unit checks |
 | Victim not marked terminated | 5 expected outputs, the ring and 3 unit checks |
 
+### Variant generator tests
+
+`tests/run-variant-tests.sh` (`bash tests/run-variant-tests.sh` after `make`), 55 tests:
+
+- **Specification check case** (220201047): the variant, the workload and the references are
+  compared **byte for byte** with `tests/expected/variant-check-*.txt`. Those files hold the
+  values printed in the specification.
+- **Independent oracle:** the script contains its own bash implementation of §8.1 and §8.2.
+  Bash's 64-bit arithmetic holds the product exactly, and its low 31 bits equal the C `uint32_t`
+  result. The oracle is first shown to reproduce the specification's check case. After that it
+  supplies the expected output for:
+  - all **36 variants**: v = 0..35, each with *N* = v, 36000 + v and 3600000000 + v;
+  - the **workload and references** of 10 made-up numbers, including 0, 2³¹ − 1, 2³¹ and
+    4294967295.
+- **Structure checks**, independent of any generator:
+  - the workload has exactly 8 lines P1..P8; arrivals never decrease and grow by 0..3;
+    priorities are in 0..4; there are 1, 3 or 5 bursts, each in 1..8;
+  - the references are exactly 30 values in 0..7, on one line.
+- **Reproducibility:** three runs give the same output. *N* and *N* + 2³¹ give the same workload
+  (`seed & 0x7fffffff`).
+- **Module A compatibility:** generated workloads run through `sched -a fcfs` and
+  `sched --compare`.
+- **Errors:** each one gives one stderr line, empty stdout and exit status 1:
+  - negative, signed, spaced, fractional, hexadecimal or empty student numbers;
+  - 4294967296 and a 23-digit number (overflow);
+  - a missing number; `--workload` together with `--refs`; unknown options; extra arguments;
+  - an output write error (`/dev/full`).
+- **Unit test `tests/test_variant.c` (13 checks):**
+  - the generator against the specification's reference string, and a value computed by hand
+    (seed 0: 0, then 21468);
+  - reproducibility; the bit-31 mask; the range of 5000 draws;
+  - a **hand-written table of all 36 variants**;
+  - the check case workload and references as literal values;
+  - reseeding between calls; field ranges.
+
 ### ThreadSanitizer on WSL2
 
 On Ubuntu 24.04 under WSL2 (kernel 6.6), GCC 13's TSan runtime usually fails to start with
@@ -1966,7 +2118,8 @@ The course guide does not fix these points. Each one is documented in the sectio
   - B4 (sleeping barber, personal variant) is done, with a provisional command syntax.
   - C1 (Banker's algorithm) is done, with a provisional input and output format.
   - C2 (deadlock detection and recovery) is done, with a provisional input and output format.
-  - The variant generator is not implemented yet.
+  - The variant generator (§8) is done and reproduces the specification's check case byte for
+    byte.
 - Module D and the capstone: not started.
 
 ## Student Information
@@ -1979,7 +2132,9 @@ The course guide does not fix these points. Each one is documented in the sectio
 
 ### Assigned Variants
 
-None of these variants is implemented yet. Each one will be developed in its milestone.
+`./minios variant STUDENT_NO` computes these from the student number (see
+[Variant Generator](#variant-generator)). The Sleeping Barber is implemented (Module B4); the
+others will be developed in their milestones.
 
 | Area                           | Variant         |
 |--------------------------------|-----------------|

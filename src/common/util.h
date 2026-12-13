@@ -35,7 +35,8 @@ int util_sleep_ms(long ms);
 // Seeded pseudo-random numbers for simulated durations (B4 sleeps).
 // splitmix64 with an explicit state: every thread keeps its own state, so
 // no PRNG state is shared between threads. The same seed always gives the
-// same sequence. This is NOT the variant generator's PRNG (§8, unknown).
+// same sequence. This is NOT the variant generator's PRNG (§8.2, which is
+// src/variant/gen.c).
 unsigned long long util_rand_seed(unsigned long long seed,
                                   unsigned long long stream);
 unsigned long long util_rand_next(unsigned long long *state);
