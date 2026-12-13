@@ -244,6 +244,150 @@ static void test_requests(void) {
     bank_free(&s);
 }
 
+// Rollback regression (instructor feedback, Issue #4). A denied request
+// must leave Available, Allocation and Need exactly as they were. Unlike
+// test_requests, which compares with a snapshot copied from the state, the
+// state is compared here with values computed by hand (README "Rollback
+// regression"); the same state is tests/deadlock/bank-rollback.txt.
+//
+//        Allocation  Max     Need (= Max - Allocation)
+//   P0   1 0 1       3 2 2   2 2 1
+//   P1   1 1 0       3 1 2   2 0 2
+//   P2   0 0 1       0 1 1   0 1 0
+//   P3   1 1 1       2 2 2   1 1 1
+//   Available 1 1 0; units per resource (Available + Allocation) 4 3 3.
+static const int rb_available[] = { 1, 1, 0 };
+static const int rb_allocation[] = {
+    1, 0, 1,   1, 1, 0,   0, 0, 1,   1, 1, 1
+};
+static const int rb_max[] = {
+    3, 2, 2,   3, 1, 2,   0, 1, 1,   2, 2, 2
+};
+static const int rb_need[] = {
+    2, 2, 1,   2, 0, 2,   0, 1, 0,   1, 1, 1
+};
+static const int rb_total[] = { 4, 3, 3 };
+
+// After the grant P3 1 0 0: Available 0 1 0, Allocation(P3) 2 1 1,
+// Need(P3) 0 1 1; every other row as before.
+static const int rb_granted_available[] = { 0, 1, 0 };
+static const int rb_granted_allocation[] = {
+    1, 0, 1,   1, 1, 0,   0, 0, 1,   2, 1, 1
+};
+static const int rb_granted_need[] = {
+    2, 2, 1,   2, 0, 2,   0, 1, 0,   0, 1, 1
+};
+
+// Element-by-element comparison of one vector or matrix with expected
+// values; prints every difference.
+static int equal_ints(const char *what, const int *got, const int *want,
+                      int count) {
+    int ok = 1;
+
+    for (int i = 0; i < count; ++i) {
+        if (got[i] != want[i]) {
+            printf("      %s[%d]: got %d, want %d\n", what, i, got[i], want[i]);
+            ok = 0;
+        }
+    }
+
+    return ok;
+}
+
+// Available, Allocation and Need equal the expected values and Max is
+// still the input Max. Every part is compared, even after a mismatch.
+static int state_is(const BankState *s, const int *available,
+                    const int *allocation, const int *need) {
+    int cells = s->processes * s->resources;
+    int ok = equal_ints("Available", s->available, available, s->resources);
+
+    ok &= equal_ints("Allocation", s->allocation, allocation, cells);
+    ok &= equal_ints("Need", s->need, need, cells);
+    ok &= equal_ints("Max", s->max, rb_max, cells);
+    return ok;
+}
+
+// Available + column sum of Allocation is the same total for every
+// resource: a request only moves units, it never creates or loses them.
+static int units_conserved(const BankState *s) {
+    for (int r = 0; r < s->resources; ++r) {
+        int total = s->available[r];
+
+        for (int p = 0; p < s->processes; ++p)
+            total += BANK_AT(s, allocation, p, r);
+
+        if (total != rb_total[r])
+            return 0;
+    }
+
+    return 1;
+}
+
+static void test_rollback_regression(void) {
+    BankState s;
+    BankOutcome out;
+    int seq[8], length, trace[24];
+
+    check(make(&s, 4, 3, rb_available, rb_allocation, rb_max) == 0 &&
+              state_is(&s, rb_available, rb_allocation, rb_need) &&
+              units_conserved(&s),
+          "rollback: initial state = hand-computed Available 1 1 0, Allocation, Need");
+
+    // 1. Unsafe. P0 1 0 0 passes both checks (<= Need 2 2 1, <= Available
+    // 1 1 0), so it is allocated tentatively: Available 0 1 0, P0
+    // allocation 2 0 1, need 1 2 1. Work 0 1 0 fits only P2 (need 0 1 0),
+    // Work 0 1 1 then fits nobody. Work 0 1 1 after P2 proves the check ran
+    // on the tentative state: from the original Available 1 1 0 it would
+    // be 1 1 1, and P3 would fit next.
+    int unsafe_req[] = { 1, 0, 0 };
+    const int unsafe_seq[] = { 2 };
+    const int unsafe_work[] = { 0, 1, 1 };
+    int rc = bank_request(&s, 0, unsafe_req, &out, seq, &length, trace);
+    check(rc == 0 && out == BANK_UNSAFE && seq_is(seq, length, unsafe_seq, 1) &&
+              memcmp(trace, unsafe_work, sizeof unsafe_work) == 0,
+          "rollback: P0 1 0 0 checked on the tentative state (Work 0 1 0 -> P2 0 1 1 -> stuck): UNSAFE");
+    check(state_is(&s, rb_available, rb_allocation, rb_need) && units_conserved(&s),
+          "rollback: after the unsafe denial Available 1 1 0, Allocation and Need equal the initial values");
+
+    // 2. Exceeds need: P2 1 0 0, Need(P2) R0 is 0 (Available R0 is 1, so
+    // only the need check rejects it).
+    int exceeds_req[] = { 1, 0, 0 };
+    rc = bank_request(&s, 2, exceeds_req, &out, seq, &length, trace);
+    check(rc == 0 && out == BANK_EXCEEDS_NEED && length == 0 &&
+              state_is(&s, rb_available, rb_allocation, rb_need),
+          "rollback: P2 1 0 0 exceeds need; Available, Allocation and Need equal the initial values");
+
+    // 3. Resources unavailable: P1 2 0 0 <= Need 2 0 2, but Available R0
+    // is 1.
+    int unavailable_req[] = { 2, 0, 0 };
+    rc = bank_request(&s, 1, unavailable_req, &out, seq, &length, trace);
+    check(rc == 0 && out == BANK_UNAVAILABLE && length == 0 &&
+              state_is(&s, rb_available, rb_allocation, rb_need),
+          "rollback: P1 2 0 0 unavailable; Available, Allocation and Need equal the initial values");
+
+    // 4. The same unsafe request again: repeated rollbacks do not drift.
+    rc = bank_request(&s, 0, unsafe_req, &out, seq, &length, trace);
+    check(rc == 0 && out == BANK_UNSAFE &&
+              state_is(&s, rb_available, rb_allocation, rb_need) && units_conserved(&s),
+          "rollback: repeated unsafe denial, state still equal to the initial values");
+
+    // 5. A valid request after the denials: P3 1 0 0. Tentative Available
+    // 0 1 0 -> P2 0 1 1 -> P3 (need 0 1 1) 2 2 2 -> P0 3 2 3 -> P1 4 3 3.
+    // Had the unsafe tentative allocation stayed, Available R0 would be 0
+    // and this request would be denied as unavailable.
+    int grant_req[] = { 1, 0, 0 };
+    const int grant_seq[] = { 2, 3, 0, 1 };
+    const int grant_work[] = { 0, 1, 1,   2, 2, 2,   3, 2, 3,   4, 3, 3 };
+    rc = bank_request(&s, 3, grant_req, &out, seq, &length, trace);
+    check(rc == 0 && out == BANK_GRANTED && seq_is(seq, length, grant_seq, 4) &&
+              memcmp(trace, grant_work, sizeof grant_work) == 0,
+          "rollback: P3 1 0 0 after the denials: GRANTED, P2 P3 P0 P1, Work as computed by hand");
+    check(state_is(&s, rb_granted_available, rb_granted_allocation, rb_granted_need) &&
+              units_conserved(&s),
+          "rollback: after the grant Available 0 1 0, Allocation(P3) 2 1 1, Need(P3) 0 1 1, other rows unchanged");
+    bank_free(&s);
+}
+
 static void test_boundaries(void) {
     BankState s;
     BankOutcome out;
@@ -273,6 +417,7 @@ int main(void) {
     test_init_and_finalize();
     test_safety();
     test_requests();
+    test_rollback_regression();
     test_boundaries();
 
     printf("Total: %d, passed: %d, failed: %d\n", pass + fail, pass, fail);

@@ -75,6 +75,7 @@ cases=(
     "bank-smallest.txt|tests/deadlock/bank-smallest.txt|smallest eligible process at every step (P1 P0 P2, not P1 P2 P0)"
     "bank-unsafe.txt|tests/deadlock/bank-unsafe.txt|unsafe start; zero and non-zero requests denied as unsafe; unavailable"
     "bank-boundary.txt|tests/deadlock/bank-boundary.txt|INT_MAX values: totals of exactly INT_MAX, request of INT_MAX units"
+    "bank-rollback.txt|tests/deadlock/bank-rollback.txt|unsafe (tentative allocation rolled back), exceeds need, unavailable, then a grant that needs the restored state"
 )
 
 for entry in "${cases[@]}"; do
@@ -84,6 +85,85 @@ for entry in "${cases[@]}"; do
         diff -u "tests/expected/$expected" "$out_file"
     report $? "(bank) $input: $what"
 done
+
+# ---- rollback regression (instructor feedback, Issue #4) ----
+# A denied request must leave Available, Allocation and Need exactly as
+# they were. The CLI prints the whole state only before the first and after
+# the last request, so each generated input below holds denied requests
+# only: its "Final state" must then equal its "Initial state", and both
+# must equal the values computed by hand here (not copied from any program
+# output or expected file). The state is the one of bank-rollback.txt.
+rollback_input=tests/deadlock/bank-rollback.txt
+
+initial_available='[1 1 0]'
+initial_allocation=$'P0 [1 0 1]\nP1 [1 1 0]\nP2 [0 0 1]\nP3 [1 1 1]'
+initial_need=$'P0 [2 2 1]\nP1 [2 0 2]\nP2 [0 1 0]\nP3 [1 1 1]'
+# After the grant P3 1 0 0: Available - 1 0 0, Allocation(P3) + 1 0 0,
+# Need(P3) - 1 0 0.
+granted_available='[0 1 0]'
+granted_allocation=$'P0 [1 0 1]\nP1 [1 1 0]\nP2 [0 0 1]\nP3 [2 1 1]'
+granted_need=$'P0 [2 2 1]\nP1 [2 0 2]\nP2 [0 1 0]\nP3 [0 1 1]'
+
+# state_block <Initial|Final>: the "  Available:" and "  Pn:" lines printed
+# under "<Initial|Final> state:" in $out_file.
+state_block() {
+    awk -v header="$1 state:" '
+        $0 == header { on = 1; next }
+        on && /^  (Available|P[0-9]+):/ { print; next }
+        on { exit }' "$out_file"
+}
+
+# One quantity of a state block (stdin), one line per row.
+available_of()  { sed -n 's/^  Available: //p'; }
+allocation_of() { sed -n 's/^  \(P[0-9]*\): allocation \(\[[^]]*\]\).*/\1 \2/p'; }
+need_of()       { sed -n 's/^  \(P[0-9]*\): .*  need \(\[[^]]*\]\)$/\1 \2/p'; }
+
+# state_is <Initial|Final> <available> <allocation> <need>: compares
+# Available, Allocation and Need of that block separately with the
+# expected values and prints every difference.
+state_is() {
+    local block ok=0 got
+    block=$(state_block "$1")
+
+    got=$(available_of <<< "$block")
+    [ "$got" = "$2" ] || { echo "      $1 Available: got [$got], want [$2]"; ok=1; }
+    got=$(allocation_of <<< "$block")
+    [ "$got" = "$3" ] || { echo "      $1 Allocation: got [${got//$'\n'/; }], want [${3//$'\n'/; }]"; ok=1; }
+    got=$(need_of <<< "$block")
+    [ "$got" = "$4" ] || { echo "      $1 Need: got [${got//$'\n'/; }], want [${4//$'\n'/; }]"; ok=1; }
+    return $ok
+}
+
+# requests (comma-separated) | line that must appear | summary line | label
+denials=(
+    "request P0 1 0 0|  Safety check: work [0 1 0] -> P2 [0 1 1] -> stuck|Requests: 1 (granted 0, exceeds need 0, unavailable 0, unsafe 1)|unsafe after a tentative allocation"
+    "request P2 1 0 0|  DENIED (exceeds need): request [1 0 0] > need [0 1 0]|Requests: 1 (granted 0, exceeds need 1, unavailable 0, unsafe 0)|exceeds need"
+    "request P1 2 0 0|  DENIED (resources unavailable): request [2 0 0] > available [1 1 0]|Requests: 1 (granted 0, exceeds need 0, unavailable 1, unsafe 0)|resources unavailable"
+    "request P0 1 0 0,request P2 1 0 0,request P1 2 0 0,request P0 1 0 0|  DENIED (resources unavailable): request [2 0 0] > available [1 1 0]|Requests: 4 (granted 0, exceeds need 1, unavailable 1, unsafe 2)|unsafe, exceeds need, unavailable, unsafe again"
+)
+
+for entry in "${denials[@]}"; do
+    IFS='|' read -r requests line summary what <<< "$entry"
+    { grep -v '^request' "$rollback_input"; tr ',' '\n' <<< "$requests"; } > "$tmpdir/rollback.txt"
+    run "$MINIOS" deadlock bank "$tmpdir/rollback.txt"
+    [ "$status" -eq 0 ] && [ ! -s "$err_file" ] && in_time && ! sanitizer_report &&
+        grep -qxF "$line" "$out_file" && grep -qxF "$summary" "$out_file" &&
+        state_is Initial "$initial_available" "$initial_allocation" "$initial_need" &&
+        state_is Final "$initial_available" "$initial_allocation" "$initial_need" &&
+        [ -n "$(state_block Final)" ] && [ "$(state_block Final)" = "$(state_block Initial)" ]
+    report $? "(rollback) denied only ($what): Available, Allocation, Need after = before = hand-computed"
+done
+
+# Denials followed by a valid request: the grant is applied to the restored
+# state (had the unsafe request not been rolled back, Available R0 would be
+# 0 and P3 1 0 0 would be denied as unavailable).
+run "$MINIOS" deadlock bank "$rollback_input"
+[ "$status" -eq 0 ] && [ ! -s "$err_file" ] && in_time && ! sanitizer_report &&
+    grep -qxF "  GRANTED, safe sequence P2 P3 P0 P1" "$out_file" &&
+    grep -qxF "Requests: 4 (granted 1, exceeds need 1, unavailable 1, unsafe 1)" "$out_file" &&
+    state_is Initial "$initial_available" "$initial_allocation" "$initial_need" &&
+    state_is Final "$granted_available" "$granted_allocation" "$granted_need"
+report $? "(rollback) 3 denials then P3 1 0 0: GRANTED, final Available 0 1 0, Allocation(P3) 2 1 1, Need(P3) 0 1 1"
 
 # ---- invalid input and invocations ----
 # expected stderr | minios arguments

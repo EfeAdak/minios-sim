@@ -1,0 +1,27 @@
+Banker's algorithm (provisional input format): 4 processes, 3 resource types
+Initial state:
+  Available: [1 1 0]
+  P0: allocation [1 0 1]  max [3 2 2]  need [2 2 1]
+  P1: allocation [1 1 0]  max [3 1 2]  need [2 0 2]
+  P2: allocation [0 0 1]  max [0 1 1]  need [0 1 0]
+  P3: allocation [1 1 1]  max [2 2 2]  need [1 1 1]
+Safety check: work [1 1 0] -> P2 [1 1 1] -> P3 [2 2 2] -> P0 [3 2 3] -> P1 [4 3 3]
+Initial state: SAFE, safe sequence P2 P3 P0 P1
+Request 1 (line 11): P0 requests [1 0 0]
+  Safety check: work [0 1 0] -> P2 [0 1 1] -> stuck
+  DENIED (unsafe): P0 P1 P3 cannot finish; state unchanged
+Request 2 (line 12): P2 requests [1 0 0]
+  DENIED (exceeds need): request [1 0 0] > need [0 1 0]
+Request 3 (line 13): P1 requests [2 0 0]
+  DENIED (resources unavailable): request [2 0 0] > available [1 1 0]
+Request 4 (line 14): P3 requests [1 0 0]
+  Safety check: work [0 1 0] -> P2 [0 1 1] -> P3 [2 2 2] -> P0 [3 2 3] -> P1 [4 3 3]
+  GRANTED, safe sequence P2 P3 P0 P1
+  Available now: [0 1 0]
+Final state:
+  Available: [0 1 0]
+  P0: allocation [1 0 1]  max [3 2 2]  need [2 2 1]
+  P1: allocation [1 1 0]  max [3 1 2]  need [2 0 2]
+  P2: allocation [0 0 1]  max [0 1 1]  need [0 1 0]
+  P3: allocation [2 1 1]  max [2 2 2]  need [0 1 1]
+Requests: 4 (granted 1, exceeds need 1, unavailable 1, unsafe 1)

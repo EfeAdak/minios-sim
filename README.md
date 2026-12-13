@@ -1062,6 +1062,8 @@ Result: SAFE, sequence **P1 P3 P0 P2 P4**. The requests that follow:
   - `bank-unsafe.txt`: only P2 can finish, so the state is UNSAFE, and zero and non-zero requests
     are denied as unsafe.
   - `bank-boundary.txt`: `INT_MAX` values.
+  - `bank-rollback.txt`: the rollback regression, see
+    [Rollback regression](#rollback-regression-issue-4).
 
 ## Testing
 
@@ -1082,7 +1084,7 @@ make tsan-race   # controlled experiment: the unsafe counter's data race (plus c
   - `tests/run-sync-tests.sh` (Module B, 117 tests, see [Module B1 tests](#module-b1-tests),
     [Module B2 tests](#module-b2-tests), [Module B3 tests](#module-b3-tests) and
     [Module B4 tests](#module-b4-tests));
-  - `tests/run-deadlock-tests.sh` (Module C, 31 tests including the Banker unit test, see
+  - `tests/run-deadlock-tests.sh` (Module C, 37 tests including the Banker unit test, see
     [Module C1 tests](#module-c1-tests));
   - `tests/test_common.c` (23 checks);
   - `tests/test_csem.c` (semaphore unit test, 23 checks).
@@ -1102,7 +1104,7 @@ make tsan-race   # controlled experiment: the unsafe counter's data race (plus c
 - `make asan` runs the same tests except the `ulimit -v` ones: AddressSanitizer reserves a huge amount
   of virtual memory and cannot start under `ulimit -v`. It also skips the B1/B2 time-limit tests,
   which need the separate 200 ms build. So `make asan` reports 98 (Module A), 107 (Module B),
-  30 (Module C), 23 and 23 tests.
+  36 (Module C), 23 and 23 tests.
 - `make tsan` covers the threaded code only. Module C creates no threads, so it is checked by
   `make test` and `make asan`.
 - `make asan` builds separate binaries under `build/` (`build/minios-asan`, `build/test_parser-asan`).
@@ -1333,6 +1335,7 @@ the program.
 | `bank-smallest.txt` | Smallest eligible process at every step (P1 P0 P2, not the single-pass P1 P2 P0) |
 | `bank-unsafe.txt` | An unsafe initial state; zero and non-zero requests denied as unsafe; unavailable |
 | `bank-boundary.txt` | `INT_MAX` values: totals of exactly `INT_MAX`, Work reaching `INT_MAX`, a request of `INT_MAX` units |
+| `bank-rollback.txt` | Rollback regression: unsafe after a tentative allocation, exceeds need, unavailable, then a grant that needs the restored state (see below) |
 
 Further cases:
 - **Invalid input files (16 in `tests/invalid/bank-*.txt`):**
@@ -1349,7 +1352,8 @@ Further cases:
   - 101 processes (rejected);
   - the largest state, 100 processes × 20 resources with 100 zero requests (must succeed);
   - a 16 MB line under `ulimit -v 8000` (normal build only), which must give `out of memory`.
-- **Unit test `tests/test_banker.c` (24 checks)**, which calls the algorithm directly without the
+- **Rollback regression (5 `(rollback)` tests besides `bank-rollback.txt` above)**, see [Rollback regression](#rollback-regression-issue-4).
+- **Unit test `tests/test_banker.c` (32 checks)**, which calls the algorithm directly without the
   parser:
   - size limits (including `INT_MAX × INT_MAX`); Need computation;
   - Allocation > Max, a negative value and the `INT_MAX` total overflow;
@@ -1359,14 +1363,89 @@ Further cases:
   - "exceeds need" taking priority over "unavailable"; the rollback-dependent grant;
     accumulated grants;
   - zero requests on safe and unsafe states; invalid process numbers and negative requests;
+  - the rollback regression (8 checks, below);
   - `INT_MAX` boundaries.
+
+#### Rollback regression (Issue #4)
+
+**Purpose.** A denied request must leave the system exactly as it was. The test compares
+Available, the **whole** Allocation matrix and Need after each denied request with the state
+before it. The expected values are **computed by hand**, not copied from program output. The
+other tests compare with a snapshot copied from the program's own state. This test covers all
+three kinds of denial:
+
+- **unsafe:** the request passes both checks, is allocated tentatively, fails the safety check and
+  is rolled back;
+- **exceeds need** and **resources unavailable:** the request is rejected before any allocation.
+
+The state (`tests/deadlock/bank-rollback.txt`). Need = Max − Allocation, and the total units per
+resource (Available + Allocation) are 4 3 3:
+
+| Process | Allocation | Max | Need |
+|---------|-----------|-----|------|
+| P0 | 1 0 1 | 3 2 2 | 2 2 1 |
+| P1 | 1 1 0 | 3 1 2 | 2 0 2 |
+| P2 | 0 0 1 | 0 1 1 | 0 1 0 |
+| P3 | 1 1 1 | 2 2 2 | 1 1 1 |
+
+Available 1 1 0. Initial safety check: Work 1 1 0 → P2 1 1 1 → P3 2 2 2 → P0 3 2 3 → P1 4 3 3,
+so the state is SAFE.
+
+| # | Request | Hand computation | Result | Available / Allocation / Need after |
+|---|---------|------------------|--------|-------------------------------------|
+| 1 | P0 1 0 0 | ≤ Need 2 2 1, ≤ Available 1 1 0. Tentative: Available 0 1 0, Allocation(P0) 2 0 1, Need(P0) 1 2 1. Work 0 1 0 → P2 0 1 1 → no Need fits (P0, P1 and P3 each need 1–2 units of R0) | DENIED (unsafe), rolled back | unchanged: 1 1 0 / initial / initial |
+| 2 | P2 1 0 0 | 1 > Need(P2) R0 = 0 (Available R0 = 1 would allow it) | DENIED (exceeds need) | unchanged |
+| 3 | P1 2 0 0 | ≤ Need 2 0 2; 2 > Available R0 = 1 | DENIED (resources unavailable) | unchanged |
+| 4 | P3 1 0 0 | ≤ Need 1 1 1, ≤ Available 1 1 0. Tentative Work 0 1 0 → P2 0 1 1 → P3 2 2 2 → P0 3 2 3 → P1 4 3 3 | GRANTED | Available 0 1 0, Allocation(P3) 2 1 1, Need(P3) 0 1 1, other rows unchanged |
+
+- The partial Work **0 1 1** after P2 in request 1 shows that the safety check really ran on the
+  tentative state. Starting from the original Available 1 1 0, it would have been 1 1 1, and P3
+  could have finished next.
+- Request 4 depends on the rollback: had request 1's tentative allocation stayed, Available R0
+  would be 0 and request 4 would be denied as *resources unavailable*.
+
+The test runs at two levels:
+
+- **Unit test** (`test_rollback_regression` in `tests/test_banker.c`, 8 checks): it calls
+  `bank_request` directly. After each denial it compares Available, every Allocation cell, every
+  Need cell and Max, one by one, with literal hand-computed arrays. It also checks that
+  Available + Allocation still equals 4 3 3 for every resource, and it checks the partial safety
+  sequence of the unsafe request. A repeated unsafe denial must not drift. Then the grant must
+  give the hand-computed sequence, Work trace and final state.
+- **CLI** (`tests/run-deadlock-tests.sh`, 6 tests: one expected-output comparison and 5
+  `(rollback)` tests): `bank-rollback.txt` is compared byte for byte
+  with the hand-written `tests/expected/bank-rollback.txt`. The CLI prints the whole state only
+  before the first and after the last request; it does not print the state after each request.
+  So the script also builds four inputs from the same state that contain **denied requests
+  only**: each kind alone, and all three plus a repeated unsafe request. For each one it extracts
+  the `Initial state` and `Final state` blocks from the output and compares Available,
+  Allocation and Need **separately** with literal values written in the script. It also checks
+  that the two blocks are identical. A last test checks that the final state of
+  `bank-rollback.txt`, after the grant, equals the hand-computed values.
+
+Run:
+
+```bash
+make test                                   # everything, including this regression
+make asan                                   # the same under ASan + UBSan
+make && make build/test_banker && MINIOS=./minios TEST_BANKER=build/test_banker \
+    bash tests/run-deadlock-tests.sh        # Module C only
+```
+
+Expected result: every `(bank)`, `(rollback)` and unit line prints `PASS`, and the suite ends
+with `Total: 37, passed: 37, failed: 0` (36 under `make asan`, which skips the `ulimit -v` test).
+If a denial changes the state, the failing test prints the difference, for example
+`Final Need: got [...], want [...]`.
 
 Checking that the tests catch real bugs:
 
 | Injected bug | Detected by |
 |--------------|-------------|
 | Textbook single pass (continue after the chosen process) instead of the smallest number at every step | `bank-classic`, `bank-smallest` and 3 unit checks fail |
-| No rollback after an unsafe tentative allocation | `bank-classic`, `bank-unsafe` and 5 unit checks fail |
+| No rollback after an unsafe tentative allocation | `bank-classic`, `bank-unsafe`, `bank-rollback`, 3 rollback CLI tests and 11 unit checks (6 rollback) fail |
+| Rollback restores Available only (Allocation and Need keep the request) | `bank-classic`, `bank-unsafe`, `bank-rollback`, 3 rollback CLI tests and 8 unit checks (6 rollback) fail |
+| Rollback restores Available and Allocation but not Need | `bank-classic`, `bank-unsafe`, `bank-rollback`, 3 rollback CLI tests and 7 unit checks (5 rollback) fail |
+| Tentative allocation made before the need/available checks (not undone on those denials) | every deadlock expected-output test except `bank-smallest`, all 5 rollback CLI tests and 15 unit checks fail |
 | Availability checked before need | `bank-classic` and 2 unit checks fail |
 
 ### ThreadSanitizer on WSL2
