@@ -1,0 +1,25 @@
+Deadlock detection (provisional input format): 5 processes, 3 resource types
+Initial state:
+  Available: [0 0 0]
+  P0: allocation [0 1 0]  request [0 0 0]
+  P1: allocation [2 0 0]  request [2 0 2]
+  P2: allocation [3 0 3]  request [0 0 1]
+  P3: allocation [2 1 1]  request [1 0 0]
+  P4: allocation [0 0 2]  request [0 0 2]
+  Total units (Available + Allocation): [7 2 6]
+Detection 1: work [0 0 0] -> P0 [0 1 0] -> stuck
+  DEADLOCK: P1 P2 P3 P4
+Recovery 1: units held: P1 2, P2 6, P3 4, P4 2 -> victim P4 (fewest units; tied: P1 P4; highest PID wins)
+  P4 terminated: released [0 0 2], Available now [0 0 2]
+Detection 2: work [0 0 2] -> P0 [0 1 2] -> P2 [3 1 5] -> P1 [5 1 5] -> P3 [7 2 6]
+  Terminated (excluded): P4
+  NO DEADLOCK
+Final state:
+  Available: [0 0 2]
+  P0: allocation [0 1 0]  request [0 0 0]
+  P1: allocation [2 0 0]  request [2 0 2]
+  P2: allocation [3 0 3]  request [0 0 1]
+  P3: allocation [2 1 1]  request [1 0 0]
+  P4: terminated
+  Total units (Available + Allocation): [7 2 6], unchanged
+Result: deadlock resolved after 1 recovery step, terminated: P4

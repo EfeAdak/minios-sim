@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# Module C tests (C1 Banker's algorithm). Started by `make test` and
-# `make asan`. Direct use after `make`:  bash tests/run-deadlock-tests.sh
+# Module C tests (C1 Banker's algorithm, C2 deadlock detection and
+# recovery). Started by `make test` and `make asan`. Direct use after
+# `make`:  bash tests/run-deadlock-tests.sh
 #
 # Environment:
 #   MINIOS       simulator binary to test                (default: ./minios)
 #   TEST_BANKER  Banker unit test binary; skipped when unset
-#   SANITIZER    set for sanitizer builds; skips the ulimit test
+#   TEST_DETECT  detection unit test binary; skipped when unset
+#   SANITIZER    set for sanitizer builds; skips the ulimit tests
 #
-# The input format is PROVISIONAL (see README "Module C1"). Every expected
-# output in tests/expected/bank-*.txt was computed by hand.
+# The input formats are PROVISIONAL (see README "Module C1" and "Module
+# C2"). Every expected output in tests/expected/bank-*.txt and
+# tests/expected/detect-*.txt was computed by hand.
 
 cd "$(dirname "$0")/.." || exit 1
 
@@ -165,6 +168,38 @@ run "$MINIOS" deadlock bank "$rollback_input"
     state_is Final "$granted_available" "$granted_allocation" "$granted_need"
 report $? "(rollback) 3 denials then P3 1 0 0: GRANTED, final Available 0 1 0, Allocation(P3) 2 1 1, Need(P3) 0 1 1"
 
+# ---- C2: deadlock detection and recovery ----
+# Every expected file was computed by hand before the program was run.
+# Each output is also replayed by tests/check-detect-log.awk, which reads
+# the input itself and recomputes detection, victims, releases and the
+# conservation of units with its own implementation.
+detect_cases=(
+    "detect-none.txt|no deadlock (textbook state): NO DEADLOCK, nobody terminated, state unchanged"
+    "detect-two.txt|two-process deadlock; equal units, higher PID (P1) is the victim"
+    "detect-tie.txt|multi-process deadlock P1..P4; tie P1/P4 (2 units) -> P4; one step"
+    "detect-fewest.txt|fewest units wins over lower PID (P0); P2 (can finish) and P3 (holds nothing) never chosen"
+    "detect-multi.txt|two recovery steps (P3, then P1); detection re-run after each; P0, P2 survive"
+    "detect-boundary.txt|INT_MAX values; 2*INT_MAX units summed without overflow; victim P1"
+    "detect-zero.txt|all zero; waiting processes that hold nothing are not deadlocked"
+)
+
+for entry in "${detect_cases[@]}"; do
+    IFS='|' read -r file what <<< "$entry"
+    run "$MINIOS" deadlock detect "tests/deadlock/$file"
+    [ "$status" -eq 0 ] && [ ! -s "$err_file" ] && in_time && ! sanitizer_report &&
+        diff -u "tests/expected/$file" "$out_file" &&
+        awk -f tests/check-detect-log.awk "tests/deadlock/$file" "$out_file"
+    report $? "(detect) tests/deadlock/$file: $what"
+done
+
+# The checker itself must reject a wrong victim (negative control): the
+# hand-computed output with P0 instead of P1 as the victim of detect-two.
+sed 's/victim P1/victim P0/' tests/expected/detect-two.txt > "$tmpdir/wrong-victim.txt"
+status=0 elapsed=0
+: > "$err_file"
+! awk -f tests/check-detect-log.awk tests/deadlock/detect-two.txt "$tmpdir/wrong-victim.txt" 2> /dev/null
+report $? "(detect) checker rejects an output with the wrong victim"
+
 # ---- invalid input and invocations ----
 # expected stderr | minios arguments
 errors=(
@@ -190,7 +225,27 @@ errors=(
     "Usage: *|deadlock bank"
     "Usage: *|deadlock bank tests/deadlock/bank-classic.txt extra"
     "Usage: *|deadlock bank --verbose"
-    "Usage: *|deadlock detect tests/deadlock/bank-classic.txt"
+    "Usage: *|deadlock recover tests/deadlock/detect-two.txt"
+    # C2: deadlock detect
+    "Invalid detect input at line 2: '-1' is not an integer in 0..2147483647|deadlock detect tests/invalid/detect-negative.txt"
+    "Invalid detect input at line 3: '-2' is not an integer in 0..2147483647|deadlock detect tests/invalid/detect-negative-request.txt"
+    "Invalid detect input at line 3: expected 'process <id> allocation <2 values> request <2 values>'|deadlock detect tests/invalid/detect-row-length.txt"
+    "Invalid detect input at line 3: available + allocated units of R0 exceed 2147483647|deadlock detect tests/invalid/detect-totals-overflow.txt"
+    "Invalid detect input at line 2: '2147483648' is not an integer in 0..2147483647|deadlock detect tests/invalid/detect-int-overflow.txt"
+    "Invalid detect input at line 4: expected process P1, found P2|deadlock detect tests/invalid/detect-process-order.txt"
+    "Invalid detect input: no 'process' lines|deadlock detect tests/invalid/detect-no-processes.txt"
+    "Invalid detect input at line 2: 'process' lines must follow 'available'|deadlock detect tests/invalid/detect-missing-available.txt"
+    "Invalid detect input at line 4: unknown keyword 'request'|deadlock detect tests/invalid/detect-request-line.txt"
+    "Invalid detect input at line 2: '3x' is not an integer in 0..2147483647|deadlock detect tests/invalid/detect-garbage.txt"
+    "Invalid detect input: missing 'resources' line|deadlock detect tests/invalid/detect-empty.txt"
+    "Invalid detect input at line 1: expected 'resources <1..20>'|deadlock detect tests/invalid/detect-too-many-resources.txt"
+    "Invalid detect input at line 2: 'resources' given twice|deadlock detect tests/invalid/detect-resources-twice.txt"
+    "Invalid detect input at line 5: expected 'process <id> allocation <3 values> request <3 values>'|deadlock detect tests/deadlock/bank-classic.txt"
+    "tests/does-not-exist.txt: No such file or directory|deadlock detect tests/does-not-exist.txt"
+    "tests/deadlock: read error|deadlock detect tests/deadlock"
+    "Usage: *|deadlock detect"
+    "Usage: *|deadlock detect tests/deadlock/detect-two.txt extra"
+    "Usage: *|deadlock detect --verbose"
 )
 
 for entry in "${errors[@]}"; do
@@ -231,6 +286,39 @@ run "$MINIOS" deadlock bank "$tmpdir/large.txt"
     grep -qx "Requests: 100 (granted 100, exceeds need 0, unavailable 0, unsafe 0)" "$out_file"
 report $? "(bank) 100 processes x 20 resources, 100 zero requests: SAFE P0..P99, all granted"
 
+# Detection: 101 processes, one more than the limit.
+{
+    echo "resources 1"
+    echo "available 0"
+    for i in $(seq 0 100); do echo "process P$i allocation 0 request 0"; done
+} > "$tmpdir/detect-many.txt"
+run "$MINIOS" deadlock detect "$tmpdir/detect-many.txt"
+check_error "Invalid detect input at line 103: 'P100' is not a process id (P0..P99)"
+report $? "(error) detect: 101 processes (limit 100)"
+
+# Detection, largest state: 100 processes x 20 resources in a ring. Pi
+# holds 1 unit of R(i mod 20) and waits for 1 unit of R((i+1) mod 20);
+# Available is 0, so all 100 are deadlocked with 1 unit each. The victim
+# is P99 (highest PID); its unit of R19 lets P18 finish, then P17, ... and
+# the whole ring unwinds: exactly one recovery step.
+{
+    echo "resources 20"
+    printf 'available'; for r in $(seq 20); do printf ' 0'; done; echo
+    for i in $(seq 0 99); do
+        printf 'process P%d allocation' "$i"
+        for r in $(seq 0 19); do printf ' %d' $((r == i % 20)); done
+        printf ' request'
+        for r in $(seq 0 19); do printf ' %d' $((r == (i + 1) % 20)); done
+        echo
+    done
+} > "$tmpdir/detect-large.txt"
+run "$MINIOS" deadlock detect "$tmpdir/detect-large.txt"
+[ "$status" -eq 0 ] && [ ! -s "$err_file" ] && in_time && ! sanitizer_report &&
+    grep -qx "  DEADLOCK: $(seq -s ' ' -f 'P%g' 0 99)" "$out_file" &&
+    grep -qx "Result: deadlock resolved after 1 recovery step, terminated: P99" "$out_file" &&
+    awk -f tests/check-detect-log.awk "$tmpdir/detect-large.txt" "$out_file"
+report $? "(detect) 100 processes x 20 resources ring: all deadlocked, one step (victim P99), replay checker agrees"
+
 # Allocation failure: a 16 MB comment line cannot be buffered in 8 MB of
 # address space (normal build only; sanitizers cannot run under ulimit -v).
 if [ -z "$SANITIZER" ]; then
@@ -238,6 +326,10 @@ if [ -z "$SANITIZER" ]; then
     run bash -c 'ulimit -v 8000 && exec "$0" deadlock bank "$1"' "$MINIOS" "$tmpdir/huge.txt"
     check_error "out of memory"
     report $? "(error) allocation failure under ulimit -v 8000 (16 MB input line)"
+
+    run bash -c 'ulimit -v 8000 && exec "$0" deadlock detect "$1"' "$MINIOS" "$tmpdir/huge.txt"
+    check_error "out of memory"
+    report $? "(error) detect: allocation failure under ulimit -v 8000 (16 MB input line)"
 fi
 
 if [ -n "$TEST_BANKER" ]; then
@@ -246,6 +338,14 @@ if [ -n "$TEST_BANKER" ]; then
     ok=$?
     sed 's/^/      /' "$out_file"
     report $ok "(unit) $TEST_BANKER: $(tail -1 "$out_file")"
+fi
+
+if [ -n "$TEST_DETECT" ]; then
+    run "$TEST_DETECT"
+    [ "$status" -eq 0 ] && [ ! -s "$err_file" ] && in_time && ! sanitizer_report
+    ok=$?
+    sed 's/^/      /' "$out_file"
+    report $ok "(unit) $TEST_DETECT: $(tail -1 "$out_file")"
 fi
 
 echo "Total: $((pass + fail)), passed: $pass, failed: $fail"

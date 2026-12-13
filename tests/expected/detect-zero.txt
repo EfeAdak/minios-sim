@@ -1,0 +1,15 @@
+Deadlock detection (provisional input format): 2 processes, 2 resource types
+Initial state:
+  Available: [0 0]
+  P0: allocation [0 0]  request [0 0]
+  P1: allocation [0 0]  request [5 5]
+  Total units (Available + Allocation): [0 0]
+Detection 1: work [0 0]
+  Holding nothing (cannot be deadlocked): P0 P1
+  NO DEADLOCK
+Final state:
+  Available: [0 0]
+  P0: allocation [0 0]  request [0 0]
+  P1: allocation [0 0]  request [5 5]
+  Total units (Available + Allocation): [0 0], unchanged
+Result: NO DEADLOCK, no process terminated

@@ -8,8 +8,10 @@ Status:
   command syntax.
 - **B4 (sleeping barber, personal variant v = 12): done**, with a *provisional* command syntax.
 - **C1 (Banker's algorithm): done**, with a *provisional* input and output format (§6 missing).
-- C2 (detection and recovery) and the variant generator: not implemented yet. The variant generator is
-  postponed until the exact algorithm of §8 is available.
+- **C2 (deadlock detection and recovery): done**, with a *provisional* input and output format
+  (§6 missing).
+- The variant generator: not implemented yet. It is postponed until the exact algorithm of §8 is
+  available.
 
 The detailed course specification for §5, §6 and §8 is still not available. The requirements
 known from the course guide are listed under [Known requirements](#known-requirements-from-the-course-guide).
@@ -25,7 +27,7 @@ see [Open questions](#open-questions).
 | Module B | B3 | Dining Philosophers: naive, resource ordering, waiter (**done**) |
 | Module B | B4 | Sleeping Barber (assigned variant, v = 12) (**done**) |
 | Module C | Banker | Banker's Algorithm (safety check, resource requests) (**done**) |
-| Module C | Detection | Deadlock detection and recovery |
+| Module C | Detection | Deadlock detection and recovery (**done**) |
 | Variant  | Generator | `variant STUDENT_NO`, `variant STUDENT_NO --workload`, `variant STUDENT_NO --refs` (postponed) |
 
 ## Project rules that shape the design
@@ -51,7 +53,7 @@ These points are confirmed and are no longer open questions:
 | B3 | Naive mode needs a **watchdog**: after **2 seconds without progress** it prints the forks each philosopher holds and the fork it is waiting for, then ends with **exit status 2** (implemented; evidence in `docs/evidence/b3-philosophers-runs.txt`) |
 | B4 | Must use `csem_t`, **seeded sleeps**, **event logs** and **invariant assertions**, and must end with a final **`VERIFIED`** line (implemented; evidence in `docs/evidence/b4-barber-runs.txt`) |
 | Banker | Command `./minios deadlock bank`. Compute Available and Need, check the initial state (safe sequence or UNSAFE), at **every step choose the smallest eligible process number**, process requests in file order with four outcomes (granted, exceeds need, resources unavailable, unsafe); only granted requests change the state (implemented) |
-| Detection | Recovery picks the process holding the **fewest resource units**. On a tie, the **higher PID** is chosen |
+| Detection | Command `./minios deadlock detect`. Find the deadlocked set from Available, Allocation and **Request**; print **NO DEADLOCK** when it is empty. Otherwise the victim is the deadlocked process holding the **fewest resource units**; on a tie, the **higher PID**. Release the victim's resources, run detection again, and repeat until no deadlock remains, printing every recovery step (implemented) |
 | Variant | `v = student_number % 36`. Our variant is v = 12: HRRN (extra scheduling policy), Sleeping Barber, Buddy System, Clock. The generator's **PRNG algorithm and draw order are not known yet** |
 
 ## Architecture
@@ -78,13 +80,18 @@ status.
 
 ```text
 minios deadlock bank <input-file>
+minios deadlock detect <input-file>
 ```
 
-- The command name is from the course guide. The input format (`resources`, `available`,
-  `process <id> allocation … max …`, `request <id> …`) and the output layout are provisional and
-  live only in `bank_input.c` and `cli.c`.
-- The algorithm (`banker.c`) takes a `BankState` and has no I/O, so §6's real format only needs a
-  new parser and printer.
+- The command names are from the course guide.
+- The Banker input format (`resources`, `available`, `process <id> allocation … max …`,
+  `request <id> …`) is provisional, and so is the detection format (`resources`, `available`,
+  `process <id> allocation … request …`). So are both output layouts and the P0, P1, …
+  numbering.
+- They live only in `bank_input.c`, `detect_input.c` and `cli.c`. Both parsers share the line
+  reader `input.c`.
+- The algorithms (`banker.c`, `detect.c`) take a state structure and have no I/O, so §6's real
+  format only needs new parsers and printers.
 
 ### Provisional `sync` syntax
 
@@ -126,10 +133,12 @@ src/
 │   └── barber.c        B4 Sleeping Barber                            (done)
 ├── deadlock/           Module C
 │   ├── deadlock.h      entry point, usage, provisional input API     (done)
-│   ├── cli.c           `deadlock bank` command and output            (done)
+│   ├── cli.c           `deadlock bank` / `deadlock detect` commands and output (done)
+│   ├── input.h/.c      line reader shared by both provisional parsers (done)
 │   ├── bank_input.c    provisional Banker input parser               (done)
 │   ├── banker.h/.c     state, safety check, requests (no I/O)        (done)
-│   └── detect.c        C2 detection and recovery                     (planned)
+│   ├── detect_input.c  provisional detection input parser            (done)
+│   └── detect.h/.c     C2 detection, victim, recovery (no I/O)       (done)
 └── variant/
     └── variant.c       personal variant generator                    (postponed)
 ```
@@ -145,7 +154,7 @@ src/
 | Target | Builds | Runs |
 |--------|--------|------|
 | `make` | `./minios` | — |
-| `make test` | `./minios`, `build/test_parser`, `build/test_common`, `build/test_csem`, `build/test_banker`, `build/minios-timelimit` (200 ms sync budget) | sched, sync (with the time-limit tests) and deadlock suites (with the Banker unit test), common and csem unit tests |
+| `make test` | `./minios`, `build/test_parser`, `build/test_common`, `build/test_csem`, `build/test_banker`, `build/test_detect`, `build/minios-timelimit` (200 ms sync budget) | sched, sync (with the time-limit tests) and deadlock suites (with the Banker and detection unit tests), common and csem unit tests |
 | `make asan` | ASan/UBSan versions under `build/` | the same suites (without the `ulimit` and time-limit tests) |
 | `make tsan` | `build/minios-tsan`, `build/test_common-tsan`, `build/test_csem-tsan` | common and csem unit tests, and the sync suite with `SAFE_ONLY=1`, under TSan (Module C has no threads) |
 | `make tsan-race` | `build/minios-tsan` | `tests/tsan-race-experiment.sh`: TSan **must** report the unsafe counter's race; ordered and waiter philosophers must be clean (shown for contrast) |
@@ -279,6 +288,46 @@ The rule: add only what every M2 module needs *regardless of how the specificati
 - **Tests:** hand-computed expected outputs, written before running the program, plus a unit
   test of the algorithm alone. The §6 worked check is not guessed; the personal request
   prediction is to be done by hand once §6 is available.
+- **Rollback regression (Issue #4):** after every kind of denial, Available, the whole Allocation
+  matrix and Need are compared with hand-computed values, both in the unit test and from the CLI
+  output.
+
+### C2 design summary
+
+- **`DetectState`:** *n* processes, *m* resource types, Available, Allocation, **Request** and a
+  `terminated` flag per process. It uses the C1 limits and the `BANK_AT` macro; `banker.c` is
+  unchanged. `detect_validate` checks for non-negative values and Available + total Allocation ≤
+  `INT_MAX` per resource. So Work and Available can never overflow: units only move.
+- **Detection vs. Banker:** the Banker check compares **Need** (future worst case) with Work to
+  *avoid* unsafe states. Detection compares **Request** (what is waited for now) with Work to
+  find processes that are *already* deadlocked. Max is not used.
+- **`detect_run`** never modifies the state:
+  - Work = Available.
+  - Terminated processes and processes **holding nothing** start with Finish = true: nobody can
+    wait for them, so they cannot be part of a deadlock.
+  - The smallest-numbered unfinished process with Request ≤ Work finishes, and Work += its
+    Allocation. This release is **hypothetical**; Available is not touched.
+  - The unfinished processes form the deadlocked set.
+- **Victim (`detect_choose_victim`):** only from the deadlocked set. It is the process with the
+  fewest total units, summed in `long long` (up to 20 × `INT_MAX`), and ties go to the higher
+  PID.
+- **`detect_terminate`** is the **real** release: Available += Allocation; Allocation and
+  Request become 0; the process is marked terminated and is excluded from every later run.
+- **`detect_recover`:**
+  - It loops: detection → victim → terminate → detection again, until NO DEADLOCK. One process
+    is terminated per round, so no more processes are ended than the rule needs, and there are
+    at most *n* rounds.
+  - It checks the conservation of Available + Allocation after every step.
+  - Two optional callbacks report each detection and each termination: the CLI prints from them,
+    and the unit test records them.
+- **Tests:**
+  - hand-computed expected outputs for every required scenario;
+  - an independent awk replay of every output (`tests/check-detect-log.awk`) that reads the
+    input itself;
+  - a unit test (29 checks) of the victim rule, termination and the recovery loop against
+    literal values;
+  - invalid inputs and CLI errors; a 100 × 20 ring; an allocation failure under `ulimit -v`;
+  - 9 injected bugs, all caught.
 
 ## Development order
 
@@ -287,14 +336,14 @@ common (done) ──┬── B1 counter (done)
                 ├── B2 csem_t (done) ── B2 Producer–Consumer (done)
                 │        └──────────── B4 Sleeping Barber (done)
                 ├── B3 Dining Philosophers + watchdog (done)
-                ├── Module C input parser ── Banker ── Detection / recovery
+                ├── Module C input parser ── Banker (done) ── Detection / recovery (done)
                 └── Variant generator (postponed: §8 PRNG and draw order unknown)
                       ├── --workload (presumably the Module A input format)
                       └── --refs (Module D page references, M3)
 ```
 
 Order: B1 (done) → B2 (done) → B3 (done) → B4 (done) → Banker (done) →
-Detection/recovery → Variant generator once §8 is available. Module C does not depend on Module B
+Detection/recovery (done) → Variant generator once §8 is available. Module C does not depend on Module B
 and can move earlier if its specification arrives first.
 
 ## Test strategy
@@ -334,7 +383,8 @@ Per area:
 - **Evidence:** recorded runs for the final report go to `docs/evidence/`
   (B1: `b1-counter-runs.txt`, `b1-tsan-race.txt`; B2: `b2-prodcons-buffer1-p2-c2.txt`;
   B3: `b3-philosophers-runs.txt`, `b3-philosophers-tsan.txt`;
-  B4: `b4-barber-runs.txt`, `b4-barber-tsan.txt`).
+  B4: `b4-barber-runs.txt`, `b4-barber-tsan.txt`;
+  C2: `c2-detect-runs.txt`, a one-step and a two-step recovery with their hand computations).
 
 ### ThreadSanitizer in this environment
 
@@ -402,9 +452,17 @@ These still need the §5, §6 and §8 specification. None of them is guessed in 
   which is to be made by hand before running the program once §6 is available.
 - Whether §6 numbers processes from 0 (ours: P0…) and how it wants UNSAFE and denied requests worded.
 - Whether the official size limits differ from ours (100 processes, 20 resource types).
-- Whether recovery repeats detection after each victim until no deadlock remains, and whether a
-  victim's resources are released in full. The victim rule itself is fixed: fewest units held,
-  ties to the higher PID.
+- Detection: the official input format (separate Request lines, or a matrix?) and the required
+  output wording. Our `NO DEADLOCK`, `DEADLOCK:`, `Recovery k:` and `Result:` lines are
+  provisional. The confirmed rules are implemented: Request-based detection, victim with the
+  fewest units, ties to the higher PID, full release, detection repeated until no deadlock
+  remains.
+- Whether a process that holds nothing is excluded from the deadlocked set, as in the standard
+  algorithm. Ours excludes it, and §6 may say otherwise.
+- Whether a Request that can never be met (Allocation + Request above the total units) must be
+  rejected as invalid input. Ours accepts it: such a process is deadlocked and is recovered like
+  any other.
+- Whether "units held" means the sum over all resource types (ours) or some weighting.
 
 **Variant generator (§8)**
 - The PRNG algorithm, its seed derivation and the draw order. The mapping

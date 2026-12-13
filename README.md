@@ -30,6 +30,7 @@ make
 ./minios sync philosophers [--mode naive|ordered|waiter] [-n philosophers] [-m meals]   # provisional, see Module B3
 ./minios sync barber [-c customers] [-s chairs] [--seed n] [-w arrival-window-ms] [-t haircut-ms]   # provisional, see Module B4
 ./minios deadlock bank <input-file>   # provisional input format, see Module C1
+./minios deadlock detect <input-file>   # provisional input format, see Module C2
 ```
 
 The scheduling policy defaults to `fcfs`. The `-q` option (default `4`) is only accepted with `-a rr`.
@@ -61,10 +62,10 @@ Examples:
 | `src/common/` | Course-wide limits (64 threads, 30 s) and shared helpers: integer parsing, monotonic clock, sleep, seeded PRNG |
 | `src/sched/` | Module A (CPU scheduling); `cli.c` parses the `sched` options |
 | `src/sync/` | Module B (synchronization): `cli.c` parses `sync` options, `counter.c` is B1, `csem.[ch]` is the custom semaphore, `prodcons.c` is B2, `philosophers.c` is B3, `barber.c` is B4 |
-| `src/deadlock/` | Module C (deadlock management): `banker.c` is the C1 algorithm, `bank_input.c` the provisional input parser, `cli.c` the `deadlock` command |
+| `src/deadlock/` | Module C (deadlock management): `banker.c` is the C1 algorithm and `detect.c` the C2 detection and recovery algorithm; `bank_input.c` and `detect_input.c` are the provisional input parsers, sharing the line reader `input.c`; `cli.c` is the `deadlock` command |
 | `tests/` | Test scripts, unit tests, input fixtures and hand-computed expected outputs |
 | `docs/M2_PLAN.md` | Milestone 2 plan: architecture, dependencies, test strategy, open questions |
-| `docs/evidence/` | Recorded runs for the final report (B1 counter runs, TSan race experiment, B2 buffer-1 test, B3 philosophers and B4 barber runs and TSan results) |
+| `docs/evidence/` | Recorded runs for the final report (B1 counter runs, TSan race experiment, B2 buffer-1 test, B3 philosophers and B4 barber runs and TSan results, C2 detection and recovery runs) |
 
 ## Scheduling Rules
 
@@ -1065,6 +1066,147 @@ Result: SAFE, sequence **P1 P3 P0 P2 P4**. The requests that follow:
   - `bank-rollback.txt`: the rollback regression, see
     [Rollback regression](#rollback-regression-issue-4).
 
+## Module C2: Deadlock Detection and Recovery
+
+> **Provisional interface.** The command name `deadlock detect` and the rules below (detection
+> with Available, Allocation and Request; the victim holds the fewest units, ties go to the higher
+> PID; detection runs again after every recovery step) come from the course guide. The detailed
+> specification §6 is **not available yet**, so the input format, the output layout and the
+> process numbering (P0, P1, …) are our own interim choices for local testing. They are **not**
+> the official format, and the output has **not** been checked against the instructor's worked
+> example. They live in `src/deadlock/detect_input.c` and `src/deadlock/cli.c` only.
+
+```bash
+./minios deadlock detect <input-file>
+```
+
+Like C1, C2 works on **simulated** processes and resources: no threads or processes are created.
+
+### Architecture
+
+| File | Role |
+|------|------|
+| `src/deadlock/detect.h`, `detect.c` | The algorithm. `DetectState` holds *n* processes, *m* resource types, Available, Allocation, Request and a `terminated` flag per process. It provides `detect_validate`, `detect_run` (detection), `detect_choose_victim`, `detect_terminate` and `detect_recover` (the whole loop). It has no I/O, file format or command line. Recovery steps are reported through two optional callbacks, so the CLI can print them and the unit test can record them. |
+| `src/deadlock/detect_input.c` | The parser for the provisional input format. It produces a validated `DetectState`. |
+| `src/deadlock/input.h`, `input.c` | The line reader shared by both provisional parsers. It was moved out of `bank_input.c` unchanged, except that the `bank` in error messages became a parameter. All C1 outputs and error messages stay byte for byte the same. |
+| `src/deadlock/cli.c` | `deadlock detect`: loads, runs, prints (provisional output). |
+
+- `banker.c` is unchanged. C2 reuses its size limits (100 processes, 20 resource types) and its
+  `BANK_AT` matrix macro.
+- **Validation:** every value is a non-negative `int`, and Available + total Allocation ≤
+  `INT_MAX` for every resource. Work starts at Available and only gains allocations, and
+  recovery only moves units from Allocation to Available. So neither can overflow.
+- **Units held** by a process are summed in `long long`. A process can hold up to 20 × `INT_MAX`
+  units, which does not fit in an `int`.
+- **Allocation failures** print `out of memory`, and everything is freed on every path.
+
+### Banker's algorithm vs. deadlock detection
+
+| | Banker's safety check (C1) | Deadlock detection (C2) |
+|---|---|---|
+| Purpose | **Avoidance:** decide *before* granting a request whether the state stays safe | **Detection:** find processes that are deadlocked *now* |
+| Compared with Work | **Need** = Max − Allocation (the worst-case future demand) | **Request** (what each process is waiting for now) |
+| Needs Max? | Yes | No |
+| Processes holding nothing | Treated like any other | Finish = true from the start: they cannot be part of a deadlock, because nobody waits for them |
+| Result | SAFE plus a safe sequence, or UNSAFE | NO DEADLOCK, or the deadlocked set |
+
+An UNSAFE state is not necessarily deadlocked: it only means that a deadlock *could* happen if
+processes asked for their full Need. Detection reports only processes that cannot proceed with
+what they are waiting for right now. Both use the same scan: the **smallest-numbered** eligible process at every step, rescanning
+from P0. For detection, the deadlocked set does not depend on this order; the order only makes
+the printed sequence deterministic.
+
+### Detection
+
+`detect_run` never modifies the state. Work and Finish are copies:
+1. Work = Available. Finish[i] = true if P*i* is terminated or holds nothing; false otherwise.
+2. Find the smallest-numbered unfinished process with Request ≤ Work.
+3. Work += its Allocation; Finish = true. This release is **only hypothetical**: Available does
+   not change.
+4. Repeat until no process qualifies. The unfinished processes are the **deadlocked set**, and
+   each of them holds at least one unit.
+
+### Victim selection and recovery
+
+`detect_recover` repeats:
+1. Run detection. If the deadlocked set is empty: **NO DEADLOCK**, stop.
+2. **Victim:** the process *in the deadlocked set* that holds the fewest total units (sum of its
+   Allocation row). On a tie, the **higher PID** wins. Processes that can finish, processes that
+   hold nothing and terminated processes are never candidates.
+3. **Real release:** Available += the victim's Allocation. Its Allocation and Request become 0,
+   and it is marked *terminated*. Later detection runs skip it.
+4. Check that Available + Allocation per resource still equals the initial total
+   (`ENOTRECOVERABLE` otherwise; this cannot happen for a valid state).
+5. Go back to 1.
+
+- Exactly one process is terminated per round, and detection runs again right after it. So
+  recovery stops as soon as the deadlock is gone, and it never ends more processes than this rule
+  needs.
+- At most *n* rounds are possible.
+- The surviving processes keep their Allocation and Request. Detection only shows that their
+  requests *can* now be met; it does not grant them.
+- **Provisional decision:** a process whose Request can never be met (Allocation + Request
+  exceeds every unit that exists) is deadlocked by the algorithm's definition, so it is reported
+  and recovered like any other.
+
+### Provisional input format
+
+```text
+# comment (anywhere on a line)
+resources 3
+available 0 0 0
+process P0 allocation 0 1 0 request 0 0 0
+process P1 allocation 2 0 0 request 2 0 2
+...
+```
+
+- The lines come in this order: `resources`, `available`, then one `process` line per process
+  (P0, P1, … in increasing order, without gaps). A process id may be written `P3` or `3`.
+- Invalid input gives one stderr line and exit status 1, for example
+  `Invalid detect input at line 2: '-1' is not an integer in 0..2147483647`. A Banker file given
+  to `detect` is rejected at its first `process` line (`max` instead of `request`).
+- A valid input always exits with status 0, whether or not there was a deadlock.
+
+### Output (provisional)
+
+Output for `tests/deadlock/detect-tie.txt`, computed by hand first (see
+[Module C2 tests](#module-c2-tests)):
+
+```text
+Deadlock detection (provisional input format): 5 processes, 3 resource types
+Initial state:
+  Available: [0 0 0]
+  P0: allocation [0 1 0]  request [0 0 0]
+  P1: allocation [2 0 0]  request [2 0 2]
+  P2: allocation [3 0 3]  request [0 0 1]
+  P3: allocation [2 1 1]  request [1 0 0]
+  P4: allocation [0 0 2]  request [0 0 2]
+  Total units (Available + Allocation): [7 2 6]
+Detection 1: work [0 0 0] -> P0 [0 1 0] -> stuck
+  DEADLOCK: P1 P2 P3 P4
+Recovery 1: units held: P1 2, P2 6, P3 4, P4 2 -> victim P4 (fewest units; tied: P1 P4; highest PID wins)
+  P4 terminated: released [0 0 2], Available now [0 0 2]
+Detection 2: work [0 0 2] -> P0 [0 1 2] -> P2 [3 1 5] -> P1 [5 1 5] -> P3 [7 2 6]
+  Terminated (excluded): P4
+  NO DEADLOCK
+Final state:
+  Available: [0 0 2]
+  P0: allocation [0 1 0]  request [0 0 0]
+  P1: allocation [2 0 0]  request [2 0 2]
+  P2: allocation [3 0 3]  request [0 0 1]
+  P3: allocation [2 1 1]  request [1 0 0]
+  P4: terminated
+  Total units (Available + Allocation): [7 2 6], unchanged
+Result: deadlock resolved after 1 recovery step, terminated: P4
+```
+
+- Each `Detection k` line shows Work at the start and after every process that could finish.
+  `-> stuck` means some processes could not finish.
+- `Holding nothing (cannot be deadlocked)` and `Terminated (excluded)` appear only when some
+  process is in that group.
+- `docs/evidence/c2-detect-runs.txt` records this run and a run with **two recovery steps**
+  (`detect-multi.txt`), each with its step-by-step hand computation.
+
 ## Testing
 
 ### Running the tests
@@ -1084,8 +1226,8 @@ make tsan-race   # controlled experiment: the unsafe counter's data race (plus c
   - `tests/run-sync-tests.sh` (Module B, 117 tests, see [Module B1 tests](#module-b1-tests),
     [Module B2 tests](#module-b2-tests), [Module B3 tests](#module-b3-tests) and
     [Module B4 tests](#module-b4-tests));
-  - `tests/run-deadlock-tests.sh` (Module C, 37 tests including the Banker unit test, see
-    [Module C1 tests](#module-c1-tests));
+  - `tests/run-deadlock-tests.sh` (Module C, 68 tests including the Banker and detection unit
+    tests, see [Module C1 tests](#module-c1-tests) and [Module C2 tests](#module-c2-tests));
   - `tests/test_common.c` (23 checks);
   - `tests/test_csem.c` (semaphore unit test, 23 checks).
 - The Module A suite has 99 tests:
@@ -1104,7 +1246,7 @@ make tsan-race   # controlled experiment: the unsafe counter's data race (plus c
 - `make asan` runs the same tests except the `ulimit -v` ones: AddressSanitizer reserves a huge amount
   of virtual memory and cannot start under `ulimit -v`. It also skips the B1/B2 time-limit tests,
   which need the separate 200 ms build. So `make asan` reports 98 (Module A), 107 (Module B),
-  36 (Module C), 23 and 23 tests.
+  66 (Module C), 23 and 23 tests.
 - `make tsan` covers the threaded code only. Module C creates no threads, so it is checked by
   `make test` and `make asan`.
 - `make asan` builds separate binaries under `build/` (`build/minios-asan`, `build/test_parser-asan`).
@@ -1433,7 +1575,8 @@ make && make build/test_banker && MINIOS=./minios TEST_BANKER=build/test_banker 
 ```
 
 Expected result: every `(bank)`, `(rollback)` and unit line prints `PASS`, and the suite ends
-with `Total: 37, passed: 37, failed: 0` (36 under `make asan`, which skips the `ulimit -v` test).
+with `Total: 68, passed: 68, failed: 0` (66 under `make asan`, which skips the `ulimit -v` tests).
+The suite included 37 tests when this regression was added; the C2 tests came later.
 If a denial changes the state, the failing test prints the difference, for example
 `Final Need: got [...], want [...]`.
 
@@ -1447,6 +1590,82 @@ Checking that the tests catch real bugs:
 | Rollback restores Available and Allocation but not Need | `bank-classic`, `bank-unsafe`, `bank-rollback`, 3 rollback CLI tests and 7 unit checks (5 rollback) fail |
 | Tentative allocation made before the need/available checks (not undone on those denials) | every deadlock expected-output test except `bank-smallest`, all 5 rollback CLI tests and 15 unit checks fail |
 | Availability checked before need | `bank-classic` and 2 unit checks fail |
+
+### Module C2 tests
+
+Same approach as C1: every expected file was **computed by hand before the program was run**.
+On top of the byte-for-byte comparison, every output is replayed by
+`tests/check-detect-log.awk`. That checker reads the *input* file itself and recomputes, with its
+own implementation, every detection run, the deadlocked set, the units of each candidate, the
+victim, each release and the conservation of units. It then compares every printed line. A
+negative control checks that it rejects an output with the wrong victim.
+
+| Expected file | What it covers (requirement) |
+|---------------|------------------------------|
+| `detect-none.txt` | No deadlock (textbook state): NO DEADLOCK, nobody terminated, state unchanged (1, 10) |
+| `detect-two.txt` | Simple two-process deadlock; equal units, so the higher PID (P1) is the victim (2, 5) |
+| `detect-tie.txt` | Deadlock of four processes; P1 and P4 tie on 2 units → P4; one step (3, 5) |
+| `detect-fewest.txt` | P0 (2 units) is chosen over P1 (3 units) despite its lower PID. P2 (1 unit, can finish) and P3 (0 units, waiting) are never chosen (4, 7, 8) |
+| `detect-multi.txt` | **Two recovery steps** (P3, then P1). Detection runs again after each; P0 and P2 survive (6, 9, 11) |
+| `detect-boundary.txt` | `INT_MAX` values. P0 holds 2 × `INT_MAX` units, which would wrap in an `int`; the victim must be P1 (12) |
+| `detect-zero.txt` | All zeros; a waiting process that holds nothing is not deadlocked (8, 12) |
+
+Further cases:
+- **Invalid input files (13 in `tests/invalid/detect-*.txt`), plus a Banker file given to
+  `detect`:** a negative Available or Request; a value above `INT_MAX`; `3x`; Available +
+  Allocation above `INT_MAX`; a wrong row length; processes out of order; missing `resources`,
+  `available` or `process` lines; `resources` given twice; 21 resource types; a `request` line.
+  Each one must give exactly one stderr line, empty stdout and exit status 1 (13).
+- **CLI errors:** a missing file, a directory, and missing, extra or unknown arguments (13).
+- **Generated inputs:**
+  - 101 processes (rejected);
+  - the largest state, 100 processes × 20 resources in a ring where all 100 are deadlocked with
+    1 unit each. One step (victim P99) unwinds the whole ring, and the replay checker agrees.
+  - a 16 MB line under `ulimit -v 8000` (normal build only), which must give `out of memory` (14).
+- **Unit test `tests/test_detect.c` (29 checks).** It calls the algorithm directly and compares
+  with hand-computed literal arrays, so the victim rule and the recovery loop are tested
+  directly, not only through the final output:
+  - size limits and validation (negative values, `INT_MAX` overflow, a terminated process
+    still holding units);
+  - detection sequence and Work trace; the state is unchanged after detection, with or without a
+    deadlock, and the hypothetical release never reaches Available (10);
+  - the victim rule: fewest units, ties to the higher PID, only from the deadlocked set, never a
+    finishing or empty-handed process, and units summed without overflow (4, 5, 7, 8, 12);
+  - `detect_terminate`: the exact release; terminating twice or out of range is rejected; the
+    terminated process is never evaluated or chosen again (11);
+  - `detect_recover` recorded through its callbacks:
+    - victims P3 then P1, with detection run again after each (4 → 2 → 0 deadlocked);
+    - the released units and the Available after each step;
+    - every victim belonged to its round's deadlocked set;
+    - the final state, P0 and P2 surviving, and units conserved (6, 9, 11);
+    - recovering again does nothing; and a single process waiting for more than exists.
+- Memory (14): every case, error paths included, also runs under ASan/UBSan with leak detection
+  (`make asan`).
+
+Run:
+
+```bash
+make test        # everything; Module C ends with "Total: 68, passed: 68, failed: 0"
+make asan        # the same under ASan + UBSan: "Total: 66, ..." (no ulimit tests)
+make && make build/test_banker build/test_detect && \
+    MINIOS=./minios TEST_BANKER=build/test_banker TEST_DETECT=build/test_detect \
+    bash tests/run-deadlock-tests.sh
+```
+
+Checking that the tests catch real bugs (each mutation was applied to a copy of `detect.c` and
+the suite run without the `ulimit` tests):
+
+| Injected bug | Detected by |
+|--------------|-------------|
+| Ties go to the **lower** PID | `detect-two`, `detect-tie`, `detect-multi`, the 100-process ring and 7 unit checks |
+| Victim holds the **most** units | `detect-tie`, `detect-fewest`, `detect-multi`, `detect-boundary` and 9 unit checks |
+| Victim chosen among **all** processes, not only the deadlocked set | `detect-tie`, `detect-fewest`, `detect-multi` and 11 unit checks |
+| Processes holding nothing not set to Finish = true | `detect-fewest`, `detect-multi`, `detect-zero` and 8 unit checks |
+| Units summed in an `int` | `detect-boundary` and 1 unit check |
+| Textbook single pass instead of rescanning from P0 | `detect-none`, `detect-tie`, the ring and 3 unit checks |
+| Recovery stops after the first victim (no new detection) | 5 expected outputs, the ring and 7 unit checks |
+| Victim's units not given back to Available | 5 expected outputs, the ring and 12 unit checks |
+| Victim not marked terminated | 5 expected outputs, the ring and 3 unit checks |
 
 ### ThreadSanitizer on WSL2
 
@@ -1746,7 +1965,8 @@ The course guide does not fix these points. Each one is documented in the sectio
     command syntax.
   - B4 (sleeping barber, personal variant) is done, with a provisional command syntax.
   - C1 (Banker's algorithm) is done, with a provisional input and output format.
-  - C2 (deadlock detection and recovery) and the variant generator are not implemented yet.
+  - C2 (deadlock detection and recovery) is done, with a provisional input and output format.
+  - The variant generator is not implemented yet.
 - Module D and the capstone: not started.
 
 ## Student Information

@@ -1,0 +1,4 @@
+resources 1
+available 0
+process P0 allocation 1 request 0
+process P2 allocation 1 request 0
