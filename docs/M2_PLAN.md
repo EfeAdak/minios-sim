@@ -7,10 +7,9 @@ Status:
 - **B3 (dining philosophers: naive with watchdog, ordered, waiter): done**, aligned with §5
   (`sync philo`); the waiter is now the specified N-1 seat semaphore.
 - **B4 (sleeping barber, personal variant v = 12): done**, aligned with §5 (`sync barber`).
-- **C1 (Banker's algorithm): done**, with a *provisional* input and output format (not yet
-  aligned with §6).
-- **C2 (deadlock detection and recovery): done**, with a *provisional* input and output format
-  (not yet aligned with §6).
+- **C1 (Banker's algorithm): done**, aligned with §6 (`deadlock bank FILE`); it reproduces the
+  §6 check case byte for byte against a hand-written expected output.
+- **C2 (deadlock detection and recovery): done**, aligned with §6 (`deadlock detect FILE`).
 - **Variant generator (§8): done**, implemented exactly as specified. It reproduces the
   specification's check case byte for byte.
 
@@ -20,11 +19,11 @@ removed the fixed milestone and final deadlines, and the goal is full compliance
 - **§8 (variant generator)** is implemented from it, to the letter.
 - **Module B** follows §3, §5 and §8.4 since the Module B compliance stage (see
   [Module B compliance](#module-b-compliance-stage-1-of-the-remaining-tasks)).
-- **Module C** was written before the specification was available, so it still uses the
-  provisional syntax and formats described below. **Module A** (M1) has not been compared with the
-  current specification yet. Aligning A and C is done in **separate, later stages**. Until then,
-  their *provisional* notes and the C entries under [Open questions](#open-questions) stay as
-  they are.
+- **Module C** follows §3 and §6 since the Module C compliance stage (see
+  [Module C compliance](#module-c-compliance-stage-2-of-the-remaining-tasks)). §6 does not fix the
+  exact file and report layouts; ours are documented design decisions.
+- **Module A** (M1) has not been compared with the current specification yet; that is the next,
+  separate stage.
 - The requirements that were known earlier from the course guide are listed under
   [Known requirements](#known-requirements-from-the-course-guide).
 
@@ -32,21 +31,21 @@ removed the fixed milestone and final deadlines, and the goal is full compliance
 
 Every M2 feature is implemented; what remains is compliance with the specification and the
 submission. The tasks below are done in this order, each as a separate stage with its own review
-and commit. Step 1 is done (awaiting review and commit); the others have not been started.
+and commit. Step 1 is done and committed; step 2 is done (awaiting review and commit); the
+others have not been started.
 
 1. **Module B compliance (§5): done.** The `sync` command syntax, options, outputs and event logs
    of B1–B4 follow the specification; `tests/run-sync-tests.sh`, the awk log checkers, the
    evidence files and the README are updated, and the B entries under
    [Open questions](#open-questions) are settled. See
    [Module B compliance](#module-b-compliance-stage-1-of-the-remaining-tasks).
-2. **Module C compliance (§6).** Replace the provisional Banker and detection input formats,
-   output layouts and process numbering with the official ones. Only `bank_input.c`,
-   `detect_input.c` and `cli.c` should need to change, not `banker.c` or `detect.c`. Then:
-   - reproduce the §6 worked check byte for byte;
-   - make the personal Banker request prediction by hand before running the program;
-   - update the expected files, keeping the Issue #4 rollback regression, the Issue #5
-     same-process test and the C2 tests;
-   - settle the C entries under [Open questions](#open-questions).
+2. **Module C compliance (§6): done.** The input formats, output layouts and process numbering
+   (T0, T1, …) follow §6; the §6 check case is reproduced byte for byte against a hand-written
+   expected output; the expected files are converted, keeping the Issue #4 rollback regression,
+   the Issue #5 same-process test and the C2 tests; the C entries under
+   [Open questions](#open-questions) are settled. Still open, for the final report: the personal
+   Banker request prediction, made by hand **before** the program is run on it (not done yet).
+   See [Module C compliance](#module-c-compliance-stage-2-of-the-remaining-tasks).
 3. **Module A compliance.** Compare the M1 scheduler (`sched`) with the current specification,
    and fix any difference in commands, input format, output or metrics. This is the one stage
    that may change M1 behaviour on purpose. Every such change must be listed, and its expected
@@ -96,8 +95,8 @@ These points are confirmed and are no longer open questions:
 | B3 (§5) | `sync philo -n N -m M --strategy naive\|ordered\|waiter [--seed S]`. Naive: left then right; a **watchdog** detects **2 s without progress**, prints exactly **`DEADLOCK suspected`** with the forks each philosopher holds and waits for, and the program ends with **exit status 2**. Ordered: increasing fork number. Waiter: **a semaphore admits at most N−1 philosophers**. Both safe strategies print meals and the longest wait per philosopher; fairness observed in real runs; `--seed` supported (implemented; evidence in `docs/evidence/b3-philo-runs.txt` and `b3-philo-tsan.txt`) |
 | B4 (§5, §8.4) | `sync barber -c CHAIRS -n CUSTOMERS [--seed S]`. One barber thread; customers arrive at random intervals; a customer who finds every chair taken leaves at once; the project's `csem_t`; seeded random sleeps; one event per line; waiting ≤ CHAIRS, no haircut without a customer, served + turned away = CUSTOMERS, all asserted; last line **`VERIFIED`**; clean TSan and the program ends on its own (implemented; evidence in `docs/evidence/b4-barber-runs.txt` and `b4-barber-tsan.txt`) |
 | Variants (§8.1) | Unassigned synchronization variants: `sync rw` and `sync smokers` print "not implemented" and exit 1 (implemented) |
-| Banker | Command `./minios deadlock bank`. Compute Available and Need, check the initial state (safe sequence or UNSAFE), at **every step choose the smallest eligible process number**, process requests in file order with four outcomes (granted, exceeds need, resources unavailable, unsafe); only granted requests change the state (implemented) |
-| Detection | Command `./minios deadlock detect`. Find the deadlocked set from Available, Allocation and **Request**; print **NO DEADLOCK** when it is empty. Otherwise the victim is the deadlocked process holding the **fewest resource units**; on a tie, the **higher PID**. Release the victim's resources, run detection again, and repeat until no deadlock remains, printing every recovery step (implemented) |
+| Banker (§6) | `./minios deadlock bank FILE`. The file holds the process and resource-type counts, Total, Max, Allocation and `REQ` lines in file order. Available = Total − Allocation, Need = Max − Allocation, both printed; the safety check chooses the **smallest-numbered** unfinished process with Need ≤ Work at every step; SAFE with the safe sequence, or UNSAFE; requests in file order with the results **`GRANTED`**, **`DENIED: exceeds need`**, **`WAIT: resources not available`**, **`DENIED: unsafe state`**; only GRANTED changes the state, every denial rolls back exactly; processes T0, T1, …; the §6 check case (implemented; `tests/deadlock/bank-spec-check.txt`, evidence `docs/evidence/c1-bank-spec-check.txt`) |
+| Detection (§6) | `./minios deadlock detect FILE`. Find the deadlocked set from Available, Allocation and **Request**; print **NO DEADLOCK** when it is empty. Otherwise the victim is the deadlocked process holding the **fewest resource units**; on a tie, the **higher PID**. Release the victim's resources, run detection again, and repeat until no deadlock remains, printing every recovery step (implemented; evidence `docs/evidence/c2-detect-runs.txt`) |
 | Variant | §8.1: `v = N mod 36`, where N is the decimal value of the student number; scheduler `v % 3` (hrrn, lottery, mlfq), sync `(v/3) % 3` (rw, barber, smokers), allocator `(v/9) % 2` (next, buddy), replacement `(v/18) % 2` (clock, lfu). Our variant is v = 12: hrrn, barber, buddy, clock. §8.2: the mandatory `gen_seed`/`gen_next` generator and the exact draw order for `--workload` (8 processes) and `--refs` (30 pages); check case N = 220201047 (implemented) |
 
 ## Module B compliance (stage 1 of the remaining tasks)
@@ -137,6 +136,38 @@ N forks, so one of them can always eat); hold-and-wait, mutual exclusion and no 
   62 customers (one thread each) and 62 chairs.
 - The report layouts around the specified lines (headers, summaries, the per-philosopher table).
 
+## Module C compliance (stage 2 of the remaining tasks)
+
+The provisional Module C was compared with §3 and §6. The algorithms (`banker.c`, `detect.c`)
+already followed every rule and were not changed; only the four result words in
+`bank_outcome_name` became the §6 words.
+
+| Area | Provisional implementation | Specification | Change |
+|------|----------------------------|---------------|--------|
+| C1 input | `available` given directly; `process P0 allocation … max …` lines; `request P0 …` | counts, **Total**, Max and Allocation matrices, `REQ` lines | New parser: `processes`, `resources`, `total`, `max` and `allocation` blocks, `REQ T<i> …`; Available = Total − Allocation |
+| C1 results | `DENIED (exceeds need)`, `DENIED (resources unavailable)`, `DENIED (unsafe)` | `GRANTED`, `DENIED: exceeds need`, `WAIT: resources not available`, `DENIED: unsafe state` | §6 words, one result line per request (`REQ T1 1 0 2 -> GRANTED`) |
+| Numbering | P0, P1, … | T0, T1, … | T0, T1, … in input, output and error messages (C1 and C2) |
+| C1 check case | not reproduced (§6 unknown) | Available 3 3 2, T1 T3 T0 T2 T4, GRANTED / WAIT / DENIED: unsafe state | `bank-spec-check.txt` with a hand-written expected output, reproduced byte for byte |
+| C2 input | `process P0 allocation … request …` lines | Available, Allocation, Request | `available` line, `allocation` and `request` blocks |
+| Output | vectors in brackets `[3 3 2]` | — | plain numbers `3 3 2` |
+
+**Design decisions** (§6 does not fix them; documented in the README, "Module C"):
+- The exact file layout: keyword lines and matrix blocks; keywords ignore case and may end with
+  `:`; rows may carry a `T<i>` label; the two matrices may come in either order; process ids
+  `T1`, `t1` or `1`.
+- Validation: Allocation ≤ Max per cell; Allocation of each resource ≤ Total. A Max above the
+  Total is accepted (the process can never finish; the state is UNSAFE). Limits 100 processes,
+  20 resource types, 1000 requests.
+- The report layout around the §6 values and words; a WAIT is reported, not queued or retried.
+- Detection: a process that holds nothing is never deadlocked; "units held" is the plain sum.
+
+**Tests:** the old hand-computed expected files were converted mechanically to the new format
+(names, brackets, result words, line numbers; no value recomputed, nothing taken from program
+output). The Issue #4 and #5 tests keep every check they had, and each denial now also has to
+show its §6 result word. Every invalid-input fixture was rewritten for the new layout, with its
+expected message written in the test script; the detection log checker reads the new input
+format. Four rollback bugs injected into a temporary copy each make 12 Module C tests fail.
+
 ## Architecture
 
 ### Command dispatch (Stage 1)
@@ -158,22 +189,21 @@ status.
 - Adding a module command takes three steps: declare `xxx_command()` and `XXX_USAGE` in the
   module header, add one row to `commands`, and add the sources to the module's Makefile variable.
 
-### Provisional `deadlock` syntax and format
+### `deadlock` syntax and format (§6)
 
 ```text
-minios deadlock bank <input-file>
-minios deadlock detect <input-file>
+minios deadlock bank FILE
+minios deadlock detect FILE
 ```
 
-- The command names are from the course guide.
-- The Banker input format (`resources`, `available`, `process <id> allocation … max …`,
-  `request <id> …`) is provisional, and so is the detection format (`resources`, `available`,
-  `process <id> allocation … request …`). So are both output layouts and the P0, P1, …
-  numbering.
-- They live only in `bank_input.c`, `detect_input.c` and `cli.c`. Both parsers share the line
-  reader `input.c`.
-- The algorithms (`banker.c`, `detect.c`) take a state structure and have no I/O, so §6's real
-  format only needs new parsers and printers.
+- Banker file: `processes <n>`, `resources <m>`, `total <m values>`, a `max` and an `allocation`
+  block of n rows each (optional `T<i>` label), then `REQ T<i> <m values>` lines in file order.
+  Detection file: `processes`, `resources`, `available`, an `allocation` and a `request` block.
+  Keywords ignore case and may end with `:`. This layout is our design; §6 fixes the content.
+- They live only in `bank_input.c`, `detect_input.c`, `input.c` (shared line reader: keywords,
+  counts, rows, process ids) and `cli.c` (output, T0, T1, … names, §6 result words).
+- The algorithms (`banker.c`, `detect.c`) take a state structure and have no I/O; the change to
+  the §6 format needed only new parsers and printers.
 
 ### `sync` syntax (§5)
 
@@ -217,12 +247,12 @@ src/
 │   ├── philosophers.c  B3 naive / ordered / waiter (N-1 seats) + watchdog thread (done)
 │   └── barber.c        B4 Sleeping Barber                            (done)
 ├── deadlock/           Module C
-│   ├── deadlock.h      entry point, usage, provisional input API     (done)
+│   ├── deadlock.h      entry point, usage, input API (§6 content)    (done)
 │   ├── cli.c           `deadlock bank` / `deadlock detect` commands and output (done)
-│   ├── input.h/.c      line reader shared by both provisional parsers (done)
-│   ├── bank_input.c    provisional Banker input parser               (done)
+│   ├── input.h/.c      line reader shared by both parsers            (done)
+│   ├── bank_input.c    Banker input parser (Total, Max, Allocation, REQ) (done)
 │   ├── banker.h/.c     state, safety check, requests (no I/O)        (done)
-│   ├── detect_input.c  provisional detection input parser            (done)
+│   ├── detect_input.c  detection input parser                        (done)
 │   └── detect.h/.c     C2 detection, victim, recovery (no I/O)       (done)
 └── variant/            personal data generator (§8)
     ├── variant.h       entry point and usage                         (done)
@@ -376,16 +406,20 @@ The rule: add only what every M2 module needs *regardless of how the specificati
 - **`bank_finalize`** validates the state: non-negative values, Allocation ≤ Max, and
   Available + total Allocation ≤ `INT_MAX` per resource, so Work can never overflow. It then
   computes Need.
+- **Input (§6):** Total, Max and Allocation; the parser computes Available = Total − Allocation
+  (column sums ≤ Total are checked).
 - **`bank_safety`** never modifies the state. Work = Available; at every step it picks the
-  smallest-numbered unfinished process with Need ≤ Work, rescanning from P0. It returns
+  smallest-numbered unfinished process with Need ≤ Work, rescanning from T0. It returns
   SAFE/UNSAFE, the sequence and the Work after each step.
-- **`bank_request`** checks Request ≤ Need (exceeds need), then Request ≤ Available (unavailable).
-  It then allocates tentatively and runs the safety check: safe means granted; unsafe means an
-  exact rollback, so Available, Allocation and Need are unchanged.
-- **Limits (provisional):** 100 processes, 20 resource types, 1000 requests.
+- **`bank_request`** checks Request ≤ Need (`DENIED: exceeds need`), then Request ≤ Available
+  (`WAIT: resources not available`). It then allocates tentatively and runs the safety check:
+  safe means `GRANTED`; unsafe means `DENIED: unsafe state` and an exact rollback, so
+  Available, Allocation and Need are unchanged.
+- **Limits (ours; §6 sets none):** 100 processes, 20 resource types, 1000 requests.
 - **Tests:** hand-computed expected outputs, written before running the program, plus a unit
-  test of the algorithm alone. The §6 worked check is not guessed; the personal request
-  prediction is to be done by hand once §6 is available.
+  test of the algorithm alone. The §6 check case is reproduced byte for byte
+  (`bank-spec-check.txt`). The personal request prediction for the final report is still to be
+  made by hand, before the program is run on it.
 - **Rollback regression (Issue #4):** after every kind of denial, Available, the whole Allocation
   matrix and Need are compared with hand-computed values, both in the unit test and from the CLI
   output.
@@ -495,6 +529,8 @@ General rules, inherited from M1:
 Per area:
 - **Deterministic modules (Banker, detection, variant generator):** small fixtures with
   hand-computed expected outputs, compared with `diff`. The tie rules above get dedicated cases.
+  The §6 Banker check case is its own fixture (`bank-spec-check.txt`), with an expected output
+  written by hand and its §6 values also checked one by one.
   Variant tests use made-up student numbers, never a real one.
 - **Threaded modules:** interleavings vary between runs, so tests check **invariants**:
   - All of B use the official §5 syntax: positive cases (also with the options in another order
@@ -528,10 +564,11 @@ Per area:
   deadlocking modes are kept out: `sync race --unsafe` has its own experiment (`make tsan-race`),
   and the naive philosophers are never run under TSan.
 - **Evidence:** recorded runs for the final report go to `docs/evidence/`, recorded again with the
-  official commands in the Module B compliance stage
+  official commands in the compliance stages
   (B1: `b1-race-runs.txt` (5 runs per mode), `b1-tsan-race.txt`; B2: `b2-pc-buffer1-p2-c2.txt`;
   B3: `b3-philo-runs.txt` (deadlock report, fairness), `b3-philo-tsan.txt` (with the mutex-fork
   waiter experiment); B4: `b4-barber-runs.txt`, `b4-barber-tsan.txt`;
+  C1: `c1-bank-spec-check.txt`, the §6 check case with its hand computation;
   C2: `c2-detect-runs.txt`, a one-step and a two-step recovery with their hand computations).
 
 ### ThreadSanitizer in this environment
@@ -575,23 +612,22 @@ for `rw` and `smokers`. Remaining interpretations, documented in the README:
 - Starvation freedom is not guaranteed by ordered or waiter (neither the mutexes nor `csem_t` are
   FIFO); no recorded run starved.
 
-**Module C – Banker / Detection**
-- The §6 input file format, CLI options and output format. Ours are provisional.
-- The §6 worked check example, and the personal Banker request prediction for the final report,
-  which is to be made by hand before running the program once §6 is available.
-- Whether §6 numbers processes from 0 (ours: P0…) and how it wants UNSAFE and denied requests worded.
-- Whether the official size limits differ from ours (100 processes, 20 resource types).
-- Detection: the official input format (separate Request lines, or a matrix?) and the required
-  output wording. Our `NO DEADLOCK`, `DEADLOCK:`, `Recovery k:` and `Result:` lines are
-  provisional. The confirmed rules are implemented: Request-based detection, victim with the
-  fewest units, ties to the higher PID, full release, detection repeated until no deadlock
-  remains.
-- Whether a process that holds nothing is excluded from the deadlocked set, as in the standard
-  algorithm. Ours excludes it, and §6 may say otherwise.
-- Whether a Request that can never be met (Allocation + Request above the total units) must be
-  rejected as invalid input. Ours accepts it: such a process is deadlocked and is recovered like
-  any other.
-- Whether "units held" means the sum over all resource types (ours) or some weighting.
+**Module C (settled in the Module C compliance stage)**
+
+Resolved by §3 and §6: the commands `deadlock bank FILE` and `deadlock detect FILE`, the content
+of the files (counts, Total, Max, Allocation, REQ lines in file order; Available, Allocation,
+Request), Available = Total − Allocation, the T0, T1, … numbering, the four result words, the
+rules of the safety check, of detection and of recovery, and the check case (reproduced).
+Remaining interpretations, documented in the README ("Module C"):
+- The exact file layout (keywords, matrix blocks, optional row labels, either matrix order) and
+  the report layout around the §6 values and words.
+- Limits: 100 processes, 20 resource types, 1000 requests.
+- A Max above the Total is accepted (the state is then UNSAFE); a WAIT is reported, not queued.
+- Detection: a process that holds nothing is never deadlocked (the standard algorithm); a
+  Request that can never be met is a deadlock and is recovered like any other; "units held" is
+  the plain sum over all resource types.
+- Still to do for the final report: the personal Banker request prediction, computed by hand
+  before the program is run on it.
 
 **Variant generator (§8)**
 

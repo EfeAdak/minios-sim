@@ -1,0 +1,102 @@
+C1 Banker's algorithm: the check case of the course specification §6
+====================================================================
+Date:      2026-12-22 13:47 +0300
+Commit:    2505ff8 + uncommitted Module C compliance changes
+System:    Ubuntu 24.04.1 LTS, kernel 6.6.87.2-microsoft-standard-WSL2
+Compiler:  gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+Build:     make (normal build)
+
+§6 gives: Total 10 5 7, the Allocation and Max matrices below, and the requests
+REQ T1 1 0 2, REQ T4 3 3 0, REQ T0 0 2 0 in this order. Expected (§6): Available
+3 3 2; safe sequence T1 T3 T0 T2 T4; GRANTED; WAIT: resources not available;
+DENIED: unsafe state. The file layout is our design (README "Module C: Input format").
+
+Hand computation (written to tests/expected/bank-spec-check.txt before the run)
+  Process  Allocation  Max     Need = Max - Allocation
+  T0       0 1 0       7 5 3   7 4 3
+  T1       2 0 0       3 2 2   1 2 2
+  T2       3 0 2       9 0 2   6 0 0
+  T3       2 1 1       2 2 2   0 1 1
+  T4       0 0 2       4 3 3   4 3 1
+  Allocation per resource: 0+2+3+2+0 = 7, 1+0+0+1+0 = 2, 0+0+2+1+2 = 5.
+  Available = Total - Allocation = 10 5 7 - 7 2 5 = 3 3 2.
+
+  Safety check (smallest-numbered unfinished process with Need <= Work, rescanning
+  from T0 after every step):
+    Work 3 3 2: T0 7 4 3 no (R0); T1 1 2 2 fits -> Work 5 3 2.
+    Work 5 3 2: T0 no (R0 7 > 5); T2 6 0 0 no (R0); T3 0 1 1 fits -> Work 7 4 3.
+    Work 7 4 3: T0 7 4 3 fits -> Work 7 5 3.
+    Work 7 5 3: T2 6 0 0 fits -> Work 10 5 5.
+    Work 10 5 5: T4 4 3 1 fits -> Work 10 5 7. All finished: SAFE, T1 T3 T0 T2 T4.
+
+  REQ T1 1 0 2: 1 0 2 <= Need 1 2 2 and <= Available 3 3 2. Tentative: Available
+    2 3 0, Allocation(T1) 3 0 2, Need(T1) 0 2 0. Work 2 3 0 -> T1 5 3 2 -> T3 7 4 3
+    -> T0 7 5 3 -> T2 10 5 5 -> T4 10 5 7: safe -> GRANTED, Available 2 3 0.
+  REQ T4 3 3 0: <= Need 4 3 1, but R0 3 > Available 2 -> WAIT: resources not
+    available; the state does not change.
+  REQ T0 0 2 0: <= Need 7 4 3 and <= Available 2 3 0. Tentative: Available 2 1 0.
+    T0 needs R0 7, T1 needs R1 2 > 1, T2 needs R0 6, T3 needs R2 1 > 0, T4 needs R0 4:
+    nobody fits -> unsafe -> DENIED: unsafe state, rolled back (Available 2 3 0).
+
+Input (tests/deadlock/bank-spec-check.txt)
+  # Course specification §6, Banker's algorithm check case: Total 10 5 7, the
+  # Max and Allocation matrices below, and three requests in file order.
+  # §6 expects: Available 3 3 2; safe sequence T1 T3 T0 T2 T4;
+  # REQ T1 1 0 2 -> GRANTED; REQ T4 3 3 0 -> WAIT: resources not available;
+  # REQ T0 0 2 0 -> DENIED: unsafe state.
+  processes 5
+  resources 3
+  total 10 5 7
+  max
+  T0 7 5 3
+  T1 3 2 2
+  T2 9 0 2
+  T3 2 2 2
+  T4 4 3 3
+  allocation
+  T0 0 1 0
+  T1 2 0 0
+  T2 3 0 2
+  T3 2 1 1
+  T4 0 0 2
+  REQ T1 1 0 2
+  REQ T4 3 3 0
+  REQ T0 0 2 0
+
+Program run
+$ ./minios deadlock bank tests/deadlock/bank-spec-check.txt
+Banker's algorithm: 5 processes, 3 resource types
+Total: 10 5 7
+Initial state:
+  Available: 3 3 2
+  T0: allocation 0 1 0  max 7 5 3  need 7 4 3
+  T1: allocation 2 0 0  max 3 2 2  need 1 2 2
+  T2: allocation 3 0 2  max 9 0 2  need 6 0 0
+  T3: allocation 2 1 1  max 2 2 2  need 0 1 1
+  T4: allocation 0 0 2  max 4 3 3  need 4 3 1
+Safety check: work 3 3 2 -> T1 5 3 2 -> T3 7 4 3 -> T0 7 5 3 -> T2 10 5 5 -> T4 10 5 7
+Initial state: SAFE, safe sequence T1 T3 T0 T2 T4
+Request 1 (line 21): REQ T1 1 0 2 -> GRANTED
+  Safety check: work 2 3 0 -> T1 5 3 2 -> T3 7 4 3 -> T0 7 5 3 -> T2 10 5 5 -> T4 10 5 7
+  Safe sequence T1 T3 T0 T2 T4; Available now 2 3 0
+Request 2 (line 22): REQ T4 3 3 0 -> WAIT: resources not available
+  Request 3 3 0 > Available 2 3 0; state unchanged
+Request 3 (line 23): REQ T0 0 2 0 -> DENIED: unsafe state
+  Safety check: work 2 1 0 -> stuck
+  T0 T1 T2 T3 T4 cannot finish; rolled back, state unchanged
+Final state:
+  Available: 2 3 0
+  T0: allocation 0 1 0  max 7 5 3  need 7 4 3
+  T1: allocation 3 0 2  max 3 2 2  need 0 2 0
+  T2: allocation 3 0 2  max 9 0 2  need 6 0 0
+  T3: allocation 2 1 1  max 2 2 2  need 0 1 1
+  T4: allocation 0 0 2  max 4 3 3  need 4 3 1
+Requests: 3 (granted 1, exceeds need 0, wait 1, unsafe 1)
+(exit status 0)
+
+$ ./minios deadlock bank tests/deadlock/bank-spec-check.txt | diff tests/expected/bank-spec-check.txt -
+(no difference: matches the hand-computed expected output)
+
+The same case written with the other accepted spellings (tests/deadlock/bank-format-variants.txt):
+  27 output lines; difference to the check case output (request line numbers are
+  the same, 21-23): none

@@ -1,3 +1,7 @@
+processes 1
 resources 1
 available 2147483647
-process P0 allocation 1 request 0
+allocation
+T0 1
+request
+T0 0

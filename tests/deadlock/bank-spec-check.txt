@@ -1,0 +1,23 @@
+# Course specification §6, Banker's algorithm check case: Total 10 5 7, the
+# Max and Allocation matrices below, and three requests in file order.
+# §6 expects: Available 3 3 2; safe sequence T1 T3 T0 T2 T4;
+# REQ T1 1 0 2 -> GRANTED; REQ T4 3 3 0 -> WAIT: resources not available;
+# REQ T0 0 2 0 -> DENIED: unsafe state.
+processes 5
+resources 3
+total 10 5 7
+max
+T0 7 5 3
+T1 3 2 2
+T2 9 0 2
+T3 2 2 2
+T4 4 3 3
+allocation
+T0 0 1 0
+T1 2 0 0
+T2 3 0 2
+T3 2 1 1
+T4 0 0 2
+REQ T1 1 0 2
+REQ T4 3 3 0
+REQ T0 0 2 0

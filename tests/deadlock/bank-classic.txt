@@ -1,16 +1,24 @@
 # Banker's algorithm: classic textbook state (5 processes, 3 resource types)
-# with seven requests covering every outcome. Provisional MiniOS-Sim format.
+# with seven requests covering every outcome.
+processes 5
 resources 3
-available 3 3 2
-process P0 allocation 0 1 0 max 7 5 3
-process P1 allocation 2 0 0 max 3 2 2
-process P2 allocation 3 0 2 max 9 0 2
-process P3 allocation 2 1 1 max 2 2 2
-process P4 allocation 0 0 2 max 4 3 3
-request P1 1 0 2      # granted
-request P4 3 3 0      # resources unavailable
-request P0 0 2 0      # unsafe: rolled back
-request P3 0 2 1      # exceeds need
-request P1 0 2 0      # granted only because request 3 was rolled back
-request P3 0 1 0      # granted (state changes accumulate)
-request P2 0 0 0      # zero request on a safe state: granted, nothing changes
+total 10 5 7
+max
+T0 7 5 3
+T1 3 2 2
+T2 9 0 2
+T3 2 2 2
+T4 4 3 3
+allocation
+T0 0 1 0
+T1 2 0 0
+T2 3 0 2
+T3 2 1 1
+T4 0 0 2
+REQ T1 1 0 2          # granted
+REQ T4 3 3 0          # resources unavailable
+REQ T0 0 2 0          # unsafe: rolled back
+REQ T3 0 2 1          # exceeds need
+REQ T1 0 2 0          # granted only because request 3 was rolled back
+REQ T3 0 1 0          # granted (state changes accumulate)
+REQ T2 0 0 0          # zero request on a safe state: granted, nothing changes

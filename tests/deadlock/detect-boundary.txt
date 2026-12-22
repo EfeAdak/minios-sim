@@ -1,8 +1,13 @@
-# Deadlock detection: INT_MAX values. R0 and R1 total exactly INT_MAX. P0
+# Deadlock detection: INT_MAX values. R0 and R1 total exactly INT_MAX. T0
 # holds 2 * INT_MAX = 4294967294 units, which does not fit in an int; summed
-# in an int it would wrap and P0 would look like the process with the
-# fewest units. The victim must be P1 (1 unit). Provisional format.
+# in an int it would wrap and T0 would look like the process with the
+# fewest units. The victim must be T1 (1 unit).
+processes 2
 resources 3
 available 0 0 0
-process P0 allocation 2147483647 2147483647 0 request 0 0 1
-process P1 allocation 0 0 1 request 1 0 0
+allocation
+T0 2147483647 2147483647 0
+T1 0 0 1
+request
+T0 0 0 1
+T1 1 0 0

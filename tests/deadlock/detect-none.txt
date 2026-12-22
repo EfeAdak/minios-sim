@@ -1,9 +1,17 @@
 # Deadlock detection: classic textbook state (5 processes, 3 resource types,
-# 7 2 6 units in total) with no deadlock. Provisional MiniOS-Sim format.
+# 7 2 6 units in total) with no deadlock.
+processes 5
 resources 3
 available 0 0 0
-process P0 allocation 0 1 0 request 0 0 0
-process P1 allocation 2 0 0 request 2 0 2
-process P2 allocation 3 0 3 request 0 0 0
-process P3 allocation 2 1 1 request 1 0 0
-process P4 allocation 0 0 2 request 0 0 2
+allocation
+T0 0 1 0
+T1 2 0 0
+T2 3 0 3
+T3 2 1 1
+T4 0 0 2
+request
+T0 0 0 0
+T1 2 0 2
+T2 0 0 0
+T3 1 0 0
+T4 0 0 2

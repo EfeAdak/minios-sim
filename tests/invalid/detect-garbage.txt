@@ -1,2 +1,3 @@
+processes 1
 resources 1
 available 3x

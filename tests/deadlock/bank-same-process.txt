@@ -1,12 +1,19 @@
 # Banker's algorithm, same process after a denial (instructor feedback,
-# Issue #5): P1's request is denied as unsafe after a tentative allocation,
-# then P1 makes a smaller valid request, which is granted on the restored
-# state. Provisional format.
+# Issue #5): T1's request is denied as unsafe after a tentative allocation,
+# then T1 makes a smaller valid request, which is granted on the restored
+# state.
+processes 4
 resources 3
-available 2 1 1
-process P0 allocation 1 0 0 max 3 1 2
-process P1 allocation 1 1 0 max 4 2 1
-process P2 allocation 0 1 1 max 0 2 2
-process P3 allocation 1 0 1 max 2 1 1
-request P1 2 0 0      # unsafe: tentative Work 0 1 1 -> P2 0 2 2 -> stuck; rolled back
-request P1 1 0 0      # granted: Work 1 1 1 -> P2 -> P3 -> P0 -> P1; "unavailable" without the rollback
+total 5 3 3
+max
+T0 3 1 2
+T1 4 2 1
+T2 0 2 2
+T3 2 1 1
+allocation
+T0 1 0 0
+T1 1 1 0
+T2 0 1 1
+T3 1 0 1
+REQ T1 2 0 0          # unsafe: tentative Work 0 1 1 -> T2 0 2 2 -> stuck; rolled back
+REQ T1 1 0 0          # granted: Work 1 1 1 -> T2 -> T3 -> T0 -> T1; "unavailable" without the rollback

@@ -1,11 +1,18 @@
 # Deadlock detection: victim = fewest units, and only from the deadlocked
-# set. P0 (2 units) and P1 (3 units) are deadlocked; the victim is P0,
-# although it has the lower PID. P2 holds 1 unit but can finish, and P3
+# set. T0 (2 units) and T1 (3 units) are deadlocked; the victim is T0,
+# although it has the lower PID. T2 holds 1 unit but can finish, and T3
 # holds nothing while it waits: neither may be chosen, although both hold
-# fewer units than P0. Provisional MiniOS-Sim format.
+# fewer units than T0.
+processes 4
 resources 2
 available 0 0
-process P0 allocation 0 2 request 4 0
-process P1 allocation 3 0 request 0 2
-process P2 allocation 1 0 request 0 0
-process P3 allocation 0 0 request 1 1
+allocation
+T0 0 2
+T1 3 0
+T2 1 0
+T3 0 0
+request
+T0 4 0
+T1 0 2
+T2 0 0
+T3 1 1

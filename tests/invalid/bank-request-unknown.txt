@@ -1,5 +1,10 @@
+processes 2
 resources 1
-available 1
-process P0 allocation 0 max 1
-process P1 allocation 0 max 1
-request P5 1
+total 2
+max
+T0 1
+T1 1
+allocation
+T0 0
+T1 0
+REQ T5 1

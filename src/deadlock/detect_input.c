@@ -1,6 +1,5 @@
-// Parser for the PROVISIONAL deadlock detection input format (see
-// deadlock.h). Only this file knows the format; it produces a validated
-// DetectState.
+// Parser for the deadlock detection input file (format in deadlock.h).
+// Only this file knows the format; it produces a validated DetectState.
 
 #include "deadlock.h"
 #include "input.h"
@@ -11,6 +10,8 @@
 #include <stdio.h>
 #include <string.h>
 
+enum { BLOCK_NONE, BLOCK_ALLOCATION, BLOCK_REQUEST };
+
 int detect_load(const char *path, DetectState *state, char *error,
                 size_t error_size) {
     memset(state, 0, sizeof *state);
@@ -20,32 +21,50 @@ int detect_load(const char *path, DetectState *state, char *error,
     if (reader_open(&rd, path, "detect", error, error_size) != 0)
         return -1;
 
-    int m = 0, n = 0;
+    int n = 0, m = 0;
     int available[BANK_MAX_RESOURCES];
-    long long totals[BANK_MAX_RESOURCES];
     int alloc_rows[BANK_MAX_PROCESSES][BANK_MAX_RESOURCES];
     int request_rows[BANK_MAX_PROCESSES][BANK_MAX_RESOURCES];
     int have_available = 0;
+    int have_alloc = 0, have_request = 0;   // 2 = complete (n rows read)
+    int block = BLOCK_NONE, rows = 0;
     int status = -1;
     int rc;
 
     while ((rc = reader_next(&rd)) == 1) {
-        const char *key = rd.tokens[0];
+        // Inside a matrix block, the next n lines are its rows.
+        if (block != BLOCK_NONE) {
+            int (*dest)[BANK_MAX_RESOURCES] =
+                block == BLOCK_ALLOCATION ? alloc_rows : request_rows;
 
-        if (strcmp(key, "resources") == 0) {
-            if (m != 0) {
-                reader_fail(&rd, "'resources' given twice");
+            if (reader_row(&rd, rows, m, dest[rows]) != 0)
+                goto done;
+
+            if (++rows == n) {
+                *(block == BLOCK_ALLOCATION ? &have_alloc : &have_request) = 2;
+                block = BLOCK_NONE;
+            }
+            continue;
+        }
+
+        if ((rc = reader_count(&rd, "processes", BANK_MAX_PROCESSES, &n)) != 0 ||
+            (rc = reader_count(&rd, "resources", BANK_MAX_RESOURCES, &m)) != 0) {
+            if (rc < 0)
+                goto done;
+            if (have_available || have_alloc || have_request) {
+                reader_fail(&rd, "'processes' and 'resources' must come first");
                 goto done;
             }
-            if (rd.count != 2 ||
-                util_parse_int(rd.tokens[1], 1, BANK_MAX_RESOURCES, &m) != 0) {
-                reader_fail(&rd, "expected 'resources <1..%d>'", BANK_MAX_RESOURCES);
+            continue;
+        }
+
+        if (reader_is(&rd, 0, "available")) {
+            if (n == 0 || m == 0) {
+                reader_fail(&rd, "'available' must follow 'processes' and 'resources'");
                 goto done;
             }
-
-        } else if (strcmp(key, "available") == 0) {
-            if (m == 0 || have_available) {
-                reader_fail(&rd, "'available' must follow 'resources' once");
+            if (have_available) {
+                reader_fail(&rd, "'available' given twice");
                 goto done;
             }
             if (rd.count != 1 + m) {
@@ -54,47 +73,31 @@ int detect_load(const char *path, DetectState *state, char *error,
             }
             if (reader_vector(&rd, 1, m, available) != 0)
                 goto done;
-
-            for (int r = 0; r < m; ++r)
-                totals[r] = available[r];
             have_available = 1;
 
-        } else if (strcmp(key, "process") == 0) {
+        } else if (reader_is(&rd, 0, "allocation") || reader_is(&rd, 0, "request")) {
+            int is_alloc = reader_is(&rd, 0, "allocation");
+
             if (!have_available) {
-                reader_fail(&rd, "'process' lines must follow 'available'");
+                reader_fail(&rd, "the matrices must follow 'available'");
                 goto done;
             }
-            if (rd.count != 2 + 2 * (1 + m) ||
-                strcmp(rd.tokens[2], "allocation") != 0 ||
-                strcmp(rd.tokens[3 + m], "request") != 0) {
-                reader_fail(&rd, "expected 'process <id> allocation <%d values> request <%d values>'", m, m);
+            if (rd.count != 1) {
+                reader_fail(&rd, "expected '%s' alone; its %d rows follow on the next lines",
+                            is_alloc ? "allocation" : "request", n);
+                goto done;
+            }
+            if (is_alloc ? have_alloc : have_request) {
+                reader_fail(&rd, "'%s' given twice", is_alloc ? "allocation" : "request");
                 goto done;
             }
 
-            int id;
-            if (reader_process(&rd, rd.tokens[1], &id) != 0)
-                goto done;
-            if (id != n) {   // ids are 0..BANK_MAX_PROCESSES-1, so n stays in range
-                reader_fail(&rd, "expected process P%d, found %s", n, rd.tokens[1]);
-                goto done;
-            }
-            if (reader_vector(&rd, 3, m, alloc_rows[n]) != 0 ||
-                reader_vector(&rd, 4 + m, m, request_rows[n]) != 0)
-                goto done;
-
-            for (int r = 0; r < m; ++r) {
-                totals[r] += alloc_rows[n][r];
-
-                if (totals[r] > INT_MAX) {
-                    reader_fail(&rd, "available + allocated units of R%d exceed %d", r, INT_MAX);
-                    goto done;
-                }
-            }
-
-            ++n;
+            block = is_alloc ? BLOCK_ALLOCATION : BLOCK_REQUEST;
+            *(is_alloc ? &have_alloc : &have_request) = 1;
+            rows = 0;
 
         } else {
-            reader_fail(&rd, "unknown keyword '%s'", key);
+            reader_fail(&rd, "unknown keyword '%s'", rd.tokens[0]);
             goto done;
         }
     }
@@ -102,12 +105,33 @@ int detect_load(const char *path, DetectState *state, char *error,
     if (rc < 0)
         goto done;
 
-    if (m == 0 || !have_available || n == 0) {
-        snprintf(error, error_size,
-                 "Invalid detect input: %s", m == 0 ? "missing 'resources' line"
-                 : !have_available ? "missing 'available' line"
-                 : "no 'process' lines");
+    if (block != BLOCK_NONE) {
+        snprintf(error, error_size, "Invalid detect input: the %s matrix has %d of %d rows",
+                 block == BLOCK_ALLOCATION ? "allocation" : "request", rows, n);
         goto done;
+    }
+
+    if (n == 0 || m == 0 || !have_available || !have_alloc || !have_request) {
+        snprintf(error, error_size, "Invalid detect input: missing '%s'",
+                 n == 0 ? "processes" : m == 0 ? "resources"
+                 : !have_available ? "available" : !have_alloc ? "allocation" : "request");
+        goto done;
+    }
+
+    // Available + total Allocation must fit in an int: detection adds
+    // allocations to Work, and recovery adds them to Available.
+    for (int r = 0; r < m; ++r) {
+        long long total = available[r];
+
+        for (int p = 0; p < n; ++p)
+            total += alloc_rows[p][r];
+
+        if (total > INT_MAX) {
+            snprintf(error, error_size,
+                     "Invalid detect input: available + allocated units of R%d exceed %d",
+                     r, INT_MAX);
+            goto done;
+        }
     }
 
     rc = detect_init(state, n, m);
@@ -130,8 +154,8 @@ int detect_load(const char *path, DetectState *state, char *error,
     int bad_p, bad_r;
 
     if (detect_validate(state, &bad_p, &bad_r) != 0) {
-        // Already checked line by line; kept as a second line of defence.
-        snprintf(error, error_size, "Invalid detect input: inconsistent state (P%d, R%d)",
+        // Already checked above; kept as a second line of defence.
+        snprintf(error, error_size, "Invalid detect input: inconsistent state (T%d, R%d)",
                  bad_p, bad_r);
         goto done;
     }

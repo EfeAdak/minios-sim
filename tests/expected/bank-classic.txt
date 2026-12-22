@@ -1,41 +1,38 @@
-Banker's algorithm (provisional input format): 5 processes, 3 resource types
+Banker's algorithm: 5 processes, 3 resource types
+Total: 10 5 7
 Initial state:
-  Available: [3 3 2]
-  P0: allocation [0 1 0]  max [7 5 3]  need [7 4 3]
-  P1: allocation [2 0 0]  max [3 2 2]  need [1 2 2]
-  P2: allocation [3 0 2]  max [9 0 2]  need [6 0 0]
-  P3: allocation [2 1 1]  max [2 2 2]  need [0 1 1]
-  P4: allocation [0 0 2]  max [4 3 3]  need [4 3 1]
-Safety check: work [3 3 2] -> P1 [5 3 2] -> P3 [7 4 3] -> P0 [7 5 3] -> P2 [10 5 5] -> P4 [10 5 7]
-Initial state: SAFE, safe sequence P1 P3 P0 P2 P4
-Request 1 (line 10): P1 requests [1 0 2]
-  Safety check: work [2 3 0] -> P1 [5 3 2] -> P3 [7 4 3] -> P0 [7 5 3] -> P2 [10 5 5] -> P4 [10 5 7]
-  GRANTED, safe sequence P1 P3 P0 P2 P4
-  Available now: [2 3 0]
-Request 2 (line 11): P4 requests [3 3 0]
-  DENIED (resources unavailable): request [3 3 0] > available [2 3 0]
-Request 3 (line 12): P0 requests [0 2 0]
-  Safety check: work [2 1 0] -> stuck
-  DENIED (unsafe): P0 P1 P2 P3 P4 cannot finish; state unchanged
-Request 4 (line 13): P3 requests [0 2 1]
-  DENIED (exceeds need): request [0 2 1] > need [0 1 1]
-Request 5 (line 14): P1 requests [0 2 0]
-  Safety check: work [2 1 0] -> P1 [5 3 2] -> P3 [7 4 3] -> P0 [7 5 3] -> P2 [10 5 5] -> P4 [10 5 7]
-  GRANTED, safe sequence P1 P3 P0 P2 P4
-  Available now: [2 1 0]
-Request 6 (line 15): P3 requests [0 1 0]
-  Safety check: work [2 0 0] -> P1 [5 2 2] -> P3 [7 4 3] -> P0 [7 5 3] -> P2 [10 5 5] -> P4 [10 5 7]
-  GRANTED, safe sequence P1 P3 P0 P2 P4
-  Available now: [2 0 0]
-Request 7 (line 16): P2 requests [0 0 0]
-  Safety check: work [2 0 0] -> P1 [5 2 2] -> P3 [7 4 3] -> P0 [7 5 3] -> P2 [10 5 5] -> P4 [10 5 7]
-  GRANTED, safe sequence P1 P3 P0 P2 P4
-  Available now: [2 0 0]
+  Available: 3 3 2
+  T0: allocation 0 1 0  max 7 5 3  need 7 4 3
+  T1: allocation 2 0 0  max 3 2 2  need 1 2 2
+  T2: allocation 3 0 2  max 9 0 2  need 6 0 0
+  T3: allocation 2 1 1  max 2 2 2  need 0 1 1
+  T4: allocation 0 0 2  max 4 3 3  need 4 3 1
+Safety check: work 3 3 2 -> T1 5 3 2 -> T3 7 4 3 -> T0 7 5 3 -> T2 10 5 5 -> T4 10 5 7
+Initial state: SAFE, safe sequence T1 T3 T0 T2 T4
+Request 1 (line 18): REQ T1 1 0 2 -> GRANTED
+  Safety check: work 2 3 0 -> T1 5 3 2 -> T3 7 4 3 -> T0 7 5 3 -> T2 10 5 5 -> T4 10 5 7
+  Safe sequence T1 T3 T0 T2 T4; Available now 2 3 0
+Request 2 (line 19): REQ T4 3 3 0 -> WAIT: resources not available
+  Request 3 3 0 > Available 2 3 0; state unchanged
+Request 3 (line 20): REQ T0 0 2 0 -> DENIED: unsafe state
+  Safety check: work 2 1 0 -> stuck
+  T0 T1 T2 T3 T4 cannot finish; rolled back, state unchanged
+Request 4 (line 21): REQ T3 0 2 1 -> DENIED: exceeds need
+  Request 0 2 1 > Need 0 1 1; state unchanged
+Request 5 (line 22): REQ T1 0 2 0 -> GRANTED
+  Safety check: work 2 1 0 -> T1 5 3 2 -> T3 7 4 3 -> T0 7 5 3 -> T2 10 5 5 -> T4 10 5 7
+  Safe sequence T1 T3 T0 T2 T4; Available now 2 1 0
+Request 6 (line 23): REQ T3 0 1 0 -> GRANTED
+  Safety check: work 2 0 0 -> T1 5 2 2 -> T3 7 4 3 -> T0 7 5 3 -> T2 10 5 5 -> T4 10 5 7
+  Safe sequence T1 T3 T0 T2 T4; Available now 2 0 0
+Request 7 (line 24): REQ T2 0 0 0 -> GRANTED
+  Safety check: work 2 0 0 -> T1 5 2 2 -> T3 7 4 3 -> T0 7 5 3 -> T2 10 5 5 -> T4 10 5 7
+  Safe sequence T1 T3 T0 T2 T4; Available now 2 0 0
 Final state:
-  Available: [2 0 0]
-  P0: allocation [0 1 0]  max [7 5 3]  need [7 4 3]
-  P1: allocation [3 2 2]  max [3 2 2]  need [0 0 0]
-  P2: allocation [3 0 2]  max [9 0 2]  need [6 0 0]
-  P3: allocation [2 2 1]  max [2 2 2]  need [0 0 1]
-  P4: allocation [0 0 2]  max [4 3 3]  need [4 3 1]
-Requests: 7 (granted 4, exceeds need 1, unavailable 1, unsafe 1)
+  Available: 2 0 0
+  T0: allocation 0 1 0  max 7 5 3  need 7 4 3
+  T1: allocation 3 2 2  max 3 2 2  need 0 0 0
+  T2: allocation 3 0 2  max 9 0 2  need 6 0 0
+  T3: allocation 2 2 1  max 2 2 2  need 0 0 1
+  T4: allocation 0 0 2  max 4 3 3  need 4 3 1
+Requests: 7 (granted 4, exceeds need 1, wait 1, unsafe 1)

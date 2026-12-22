@@ -1,22 +1,23 @@
-Banker's algorithm (provisional input format): 3 processes, 2 resource types
+Banker's algorithm: 3 processes, 2 resource types
+Total: 3 1
 Initial state:
-  Available: [1 0]
-  P0: allocation [1 0]  max [2 1]  need [1 1]
-  P1: allocation [0 1]  max [1 2]  need [1 1]
-  P2: allocation [1 0]  max [1 0]  need [0 0]
-Safety check: work [1 0] -> P2 [2 0] -> stuck
-Initial state: UNSAFE, P0 P1 cannot finish
-Request 1 (line 8): P0 requests [0 0]
-  Safety check: work [1 0] -> P2 [2 0] -> stuck
-  DENIED (unsafe): P0 P1 cannot finish; state unchanged
-Request 2 (line 9): P0 requests [1 0]
-  Safety check: work [0 0] -> P2 [1 0] -> stuck
-  DENIED (unsafe): P0 P1 cannot finish; state unchanged
-Request 3 (line 10): P1 requests [0 1]
-  DENIED (resources unavailable): request [0 1] > available [1 0]
+  Available: 1 0
+  T0: allocation 1 0  max 2 1  need 1 1
+  T1: allocation 0 1  max 1 2  need 1 1
+  T2: allocation 1 0  max 1 0  need 0 0
+Safety check: work 1 0 -> T2 2 0 -> stuck
+Initial state: UNSAFE, T0 T1 cannot finish
+Request 1 (line 14): REQ T0 0 0 -> DENIED: unsafe state
+  Safety check: work 1 0 -> T2 2 0 -> stuck
+  T0 T1 cannot finish; rolled back, state unchanged
+Request 2 (line 15): REQ T0 1 0 -> DENIED: unsafe state
+  Safety check: work 0 0 -> T2 1 0 -> stuck
+  T0 T1 cannot finish; rolled back, state unchanged
+Request 3 (line 16): REQ T1 0 1 -> WAIT: resources not available
+  Request 0 1 > Available 1 0; state unchanged
 Final state:
-  Available: [1 0]
-  P0: allocation [1 0]  max [2 1]  need [1 1]
-  P1: allocation [0 1]  max [1 2]  need [1 1]
-  P2: allocation [1 0]  max [1 0]  need [0 0]
-Requests: 3 (granted 0, exceeds need 0, unavailable 1, unsafe 2)
+  Available: 1 0
+  T0: allocation 1 0  max 2 1  need 1 1
+  T1: allocation 0 1  max 1 2  need 1 1
+  T2: allocation 1 0  max 1 0  need 0 0
+Requests: 3 (granted 0, exceeds need 0, wait 1, unsafe 2)

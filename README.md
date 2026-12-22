@@ -29,8 +29,8 @@ make
 ./minios sync pc -p PRODUCERS -c CONSUMERS -b BUFFER -n ITEMS [--seed S]   # §5, see Module B2
 ./minios sync philo -n PHILOSOPHERS -m MEALS --strategy naive|ordered|waiter [--seed S]   # §5, see Module B3
 ./minios sync barber -c CHAIRS -n CUSTOMERS [--seed S]   # §5 and §8.4 (our variant), see Module B4
-./minios deadlock bank <input-file>   # provisional input format, see Module C1
-./minios deadlock detect <input-file>   # provisional input format, see Module C2
+./minios deadlock bank FILE     # §6, see Module C1 (input format: Module C)
+./minios deadlock detect FILE   # §6, see Module C2
 ./minios variant STUDENT_NO [--workload | --refs]   # specification §8, see Variant Generator
 ```
 
@@ -63,11 +63,11 @@ Examples:
 | `src/common/` | Course-wide limits (64 threads, 30 s) and shared helpers: integer parsing, monotonic clock, sleep, seeded PRNG |
 | `src/sched/` | Module A (CPU scheduling); `cli.c` parses the `sched` options |
 | `src/sync/` | Module B (synchronization): `cli.c` parses the `sync` commands (`race`, `pc`, `philo`, `barber`), `counter.c` is B1, `csem.[ch]` is the custom semaphore, `prodcons.c` is B2, `philosophers.c` is B3, `barber.c` is B4 |
-| `src/deadlock/` | Module C (deadlock management): `banker.c` is the C1 algorithm and `detect.c` the C2 detection and recovery algorithm; `bank_input.c` and `detect_input.c` are the provisional input parsers, sharing the line reader `input.c`; `cli.c` is the `deadlock` command |
+| `src/deadlock/` | Module C (deadlock management): `banker.c` is the C1 algorithm and `detect.c` the C2 detection and recovery algorithm; `bank_input.c` and `detect_input.c` are the input parsers, sharing the line reader `input.c`; `cli.c` is the `deadlock` command |
 | `src/variant/` | Personal variant generator (specification §8): `gen.c` is the specification's PRNG, unchanged; `generate.c` computes the variant, workload and references; `cli.c` is the `variant` command |
 | `tests/` | Test scripts, unit tests, input fixtures and hand-computed expected outputs |
 | `docs/M2_PLAN.md` | Milestone 2 plan: architecture, dependencies, test strategy, open questions |
-| `docs/evidence/` | Recorded runs for the final report (B1 race runs and TSan race experiment, B2 buffer-1 test, B3 philosophers and B4 barber runs and TSan results, C2 detection and recovery runs) |
+| `docs/evidence/` | Recorded runs for the final report (B1 race runs and TSan race experiment, B2 buffer-1 test, B3 philosophers and B4 barber runs and TSan results, the C1 §6 check case, C2 detection and recovery runs) |
 
 ## Scheduling Rules
 
@@ -984,39 +984,106 @@ never printed for a failed run.
 The independent checker `tests/check-barber-log.awk` replays the event log and checks all of this
 again. See [Module B4 tests](#module-b4-tests).
 
-## Module C1: Banker's Algorithm
+## Module C: Deadlock Management
 
-> **Provisional interface.** The command name `deadlock bank` comes from the course guide. The
-> detailed specification §6 (input file format, options, output format and its worked check
-> example) is **not available yet**. So the input format and the output layout below are our own
-> interim choices, used only for local testing; they are not the official format. They live in
-> `src/deadlock/bank_input.c` and `src/deadlock/cli.c`, and the algorithm in
-> `src/deadlock/banker.c` does not depend on them. The §6 worked check is deliberately not
-> reproduced or guessed here.
+Module C follows the course specification (§3, §6):
 
 ```bash
-./minios deadlock bank <input-file>
+./minios deadlock bank FILE      # C1: Banker's algorithm
+./minios deadlock detect FILE    # C2: deadlock detection and recovery
 ```
 
 Module C works on **simulated** processes and resources: no threads or processes are created.
+
+**What §6 fixes, and what is our design.** §6 fixes the commands, what the input files contain
+(C1: the number of processes and resource types, Total, Max and Allocation, and `REQ` lines in
+file order; C2: Available, Allocation and Request), the rules (below), the result words of a
+request (`GRANTED`, `DENIED: exceeds need`, `WAIT: resources not available`,
+`DENIED: unsafe state`), the process names T0, T1, … and its check case. §6 does **not** fix the
+exact layout of the input file or of the report. Those are our design decisions, described in
+[Input format](#input-format) and [Output](#output); they are not presented as official.
+
+- Exit status 0 for every valid input, whatever the safety, request or detection results are.
+- An invalid file or invocation gives exactly one stderr line, empty stdout and exit status 1,
+  for example `Invalid bank input at line 9: allocation exceeds max (T1, R1)`.
+- The format lives in `src/deadlock/bank_input.c`, `detect_input.c`, `input.c` (shared line
+  reader) and `cli.c` (output). The algorithms in `banker.c` and `detect.c` know no file format;
+  aligning Module C with §6 did not change them (only the four result words in
+  `bank_outcome_name` became the §6 words).
+
+### Input format
+
+Both commands read a plain text file. Our layout:
+
+```text
+# Banker's algorithm (deadlock bank)          # Deadlock detection (deadlock detect)
+processes 5                                   processes 5
+resources 3                                   resources 3
+total 10 5 7                                  available 0 0 0
+max                                           allocation
+T0 7 5 3                                      T0 0 1 0
+T1 3 2 2                                      ...
+...                                           request
+allocation                                    T0 0 0 0
+T0 0 1 0                                      ...
+...
+REQ T1 1 0 2
+REQ T4 3 3 0
+```
+
+- `#` starts a comment, anywhere on a line; empty lines are ignored.
+- Keywords ignore case and may end with `:`, so `Total: 10 5 7`, `TOTAL 10 5 7` and `total 10 5 7`
+  are the same line, and `REQ`, `req` and `Req:` are the same keyword.
+- `processes` (1–100) and `resources` (1–20) come first, in either order. Then `total` (C1) or
+  `available` (C2), then the two matrices in either order.
+- A matrix is a keyword line (`max`, `allocation`, `request`) followed by exactly one row per
+  process, in the order T0, T1, …. A row may start with its label (`T0 7 5 3`, also `t0`); a label
+  must name the row's own process.
+- C1 only: any number of `REQ T<i> <values>` lines after both matrices, processed in file order
+  (at most 1000). The process may be written `T1`, `t1` or `1`.
+- Every value is an integer in 0 … 2147483647.
+- C1 checks: Allocation ≤ Max for every cell, and the Allocation of each resource adds up to at
+  most its Total. Available = Total − that sum. A Max above the Total is accepted: such a process
+  can never finish, and the safety check reports UNSAFE.
+- C2 checks: Available + total Allocation ≤ 2147483647 for every resource, so Work and Available
+  can never overflow.
+- `tests/deadlock/bank-format-variants.txt` is the §6 check case written with the other accepted
+  spellings, and it gives the same result.
+
+### Output
+
+- Processes are named T0, T1, …; resource types R0, R1, … (only in error messages). Vectors are
+  printed as plain numbers (`3 3 2`).
+- C1 prints `Total`, then the initial state (Available, and Allocation, Max and **Need** of every
+  process), the initial safety check and `SAFE` with the safe sequence, or `UNSAFE` with the
+  processes that cannot finish. Every request gets one line with its result word,
+  `Request <k> (line <l>): REQ T1 1 0 2 -> GRANTED`, followed by its details. At the end come the
+  final state and the counts.
+- C2 prints the initial state, then every detection run (`DEADLOCK: T1 T2 ...` or `NO DEADLOCK`)
+  and every recovery step (units held, victim, released units, the new Available), then the
+  final state and the result.
+
+## Module C1: Banker's Algorithm
+
+```bash
+./minios deadlock bank FILE
+```
 
 ### Architecture
 
 | File | Role |
 |------|------|
 | `src/deadlock/banker.h`, `banker.c` | The algorithm. `BankState` holds *n* processes, *m* resource types, Available, Max, Allocation and Need. It provides `bank_init`/`bank_free`, `bank_finalize` (validation and Need), `bank_safety` and `bank_request`. There is no I/O, no file format and no command line, so the Integrated Kernel capstone can reuse it unchanged. |
-| `src/deadlock/bank_input.c` | The parser for the provisional input format. It produces a validated `BankState` plus the list of requests. |
-| `src/deadlock/cli.c` | `deadlock bank`: loads, runs, prints (provisional output). |
+| `src/deadlock/bank_input.c` | The parser. It computes Available = Total − Allocation and produces a validated `BankState` plus the list of requests. |
+| `src/deadlock/cli.c` | `deadlock bank`: loads, runs, prints. |
 
 - Every function returns an errno-style code and never prints.
-- **Validation** (`bank_finalize`, and line by line in the parser):
-  - every value is a non-negative `int`;
-  - Allocation ≤ Max;
-  - for every resource, Available + total Allocation ≤ `INT_MAX`. The safety check adds
-    allocations to Work, so this guarantees Work can never overflow; a request only moves units
-    between Available and Allocation, so the total stays the same.
-- **Sizes:** at most 100 processes, 20 resource types and 1000 requests (provisional limits). One
-  safety check costs at most *n*² · *m* steps.
+- **Validation** (in the parser, and again in `bank_finalize`): every value is a non-negative
+  `int`; Allocation ≤ Max; the Allocation of each resource is at most its Total. So Available ≥ 0
+  and Available + total Allocation = Total ≤ `INT_MAX`: Work can never overflow, and a request only
+  moves units between Available and Allocation.
+- **Sizes:** at most 100 processes, 20 resource types and 1000 requests (our limits; §6 sets
+  none). One safety check costs at most *n*² · *m* steps.
 - **Allocation failures** are reported as `out of memory`, and everything allocated is freed on
   every path.
 
@@ -1026,126 +1093,145 @@ Module C works on **simulated** processes and resources: no threads or processes
 1. Work = Available; Finish[i] = false for every process.
 2. Find the **smallest-numbered** unfinished process with Need ≤ Work.
 3. Work += its Allocation; mark it finished and append it to the safe sequence.
-4. Go back to step 2. The search starts again from P0 every time, because Work has grown and a
+4. Go back to step 2. The search starts again from T0 every time, because Work has grown and a
    smaller-numbered process may now fit.
 5. When no process qualifies: SAFE if every process finished, otherwise UNSAFE.
 
 Step 4 matters. The textbook's single left-to-right pass continues after the chosen process, and
-it can pick a different order. For the classic textbook state below, the single pass gives
-P1 P3 P4 P2 P0; the course rule (smallest eligible number at every step) gives **P1 P3 P0 P2 P4**.
+it can pick a different order. In the §6 check case, a single pass takes T4 third (after T1 and
+T3, Need 4 3 1 ≤ Work 7 4 3), while the rule of §6 (smallest eligible number at every step) goes
+back to T0 and gives **T1 T3 T0 T2 T4**. `bank-smallest.txt` tests exactly this difference.
 
 ### Resource requests
 
 Requests are processed in file order. For a request by process *p*:
-1. **Request > Need[p]** for any resource → `DENIED (exceeds need)`.
-2. **Request > Available** for any resource → `DENIED (resources unavailable)`.
+1. **Request > Need[p]** for any resource → `DENIED: exceeds need`.
+2. **Request > Available** for any resource → `WAIT: resources not available`.
 3. Otherwise, allocate tentatively (Available −= Request, Allocation[p] += Request,
    Need[p] −= Request) and run the safety check:
    - **safe** → `GRANTED`, and the allocation stays;
-   - **unsafe** → `DENIED (unsafe)`, and the tentative change is rolled back.
+   - **unsafe** → `DENIED: unsafe state`, and the tentative change is rolled back.
 
 Only a granted request changes the state. The rollback is the exact inverse of the tentative
-change, so after every denial Available, Allocation and Need are identical to what they were
-before. The tests compare every value.
+change, so after every denial (and after a WAIT) Available, Allocation and Need are identical to
+what they were before. The tests compare every value
+([Rollback regression](#rollback-regression-issue-4)). A request that has to WAIT is not queued
+or retried later; §6 asks only for its result. A request of all zeros passes checks 1 and 2 and
+changes nothing, so it is granted exactly when the current state is safe.
 
-A request of all zeros passes checks 1 and 2 and changes nothing, so it is granted exactly when
-the current state is safe.
+### The §6 check case (`tests/deadlock/bank-spec-check.txt`)
 
-### Provisional input format
+The input of §6: Total 10 5 7 and
+
+| Process | Allocation | Max | Need (= Max − Allocation) |
+|---------|-----------|-----|---------------------------|
+| T0 | 0 1 0 | 7 5 3 | 7 4 3 |
+| T1 | 2 0 0 | 3 2 2 | 1 2 2 |
+| T2 | 3 0 2 | 9 0 2 | 6 0 0 |
+| T3 | 2 1 1 | 2 2 2 | 0 1 1 |
+| T4 | 0 0 2 | 4 3 3 | 4 3 1 |
+
+**Available** = Total − Allocation = 10 5 7 − 7 2 5 = **3 3 2**. Initial safety check:
+
+| Step | Unfinished processes with Need ≤ Work | Chosen (smallest) | Work after |
+|------|---------------------------------------|-------------------|------------|
+| 1 | T1 (1 2 2), T3 (0 1 1) | T1 | 3 3 2 + 2 0 0 = 5 3 2 |
+| 2 | T3 (0 1 1), T4 (4 3 1) | T3 | 5 3 2 + 2 1 1 = 7 4 3 |
+| 3 | T0 (7 4 3), T2 (6 0 0), T4 | T0 | 7 4 3 + 0 1 0 = 7 5 3 |
+| 4 | T2, T4 | T2 | 7 5 3 + 3 0 2 = 10 5 5 |
+| 5 | T4 | T4 | 10 5 5 + 0 0 2 = 10 5 7 |
+
+SAFE, safe sequence **T1 T3 T0 T2 T4**. The requests, in file order:
+
+| Request | Check | Result (§6) |
+|---------|-------|-------------|
+| REQ T1 1 0 2 | ≤ Need 1 2 2, ≤ Available 3 3 2. Tentative: Available 2 3 0, Need(T1) 0 2 0. Work 2 3 0 → T1 5 3 2 → T3 7 4 3 → T0 7 5 3 → T2 10 5 5 → T4 10 5 7 | **GRANTED**, Available 2 3 0 |
+| REQ T4 3 3 0 | ≤ Need 4 3 1; 3 > Available R0 = 2 | **WAIT: resources not available** |
+| REQ T0 0 2 0 | ≤ Need 7 4 3, ≤ Available 2 3 0. Tentative: Available 2 1 0. No Need fits: T1 needs 2 of R1, T3 1 of R2, the others more R0 | **DENIED: unsafe state**, rolled back |
+
+The program's output (`tests/expected/bank-spec-check.txt`, written by hand before the program
+was run, and identical to the output byte for byte):
 
 ```text
-# comment (anywhere on a line)
-resources 3
-available 3 3 2
-process P0 allocation 0 1 0 max 7 5 3
-process P1 allocation 2 0 0 max 3 2 2
-...
-request P1 1 0 2
+$ ./minios deadlock bank tests/deadlock/bank-spec-check.txt
+Banker's algorithm: 5 processes, 3 resource types
+Total: 10 5 7
+Initial state:
+  Available: 3 3 2
+  T0: allocation 0 1 0  max 7 5 3  need 7 4 3
+  T1: allocation 2 0 0  max 3 2 2  need 1 2 2
+  T2: allocation 3 0 2  max 9 0 2  need 6 0 0
+  T3: allocation 2 1 1  max 2 2 2  need 0 1 1
+  T4: allocation 0 0 2  max 4 3 3  need 4 3 1
+Safety check: work 3 3 2 -> T1 5 3 2 -> T3 7 4 3 -> T0 7 5 3 -> T2 10 5 5 -> T4 10 5 7
+Initial state: SAFE, safe sequence T1 T3 T0 T2 T4
+Request 1 (line 21): REQ T1 1 0 2 -> GRANTED
+  Safety check: work 2 3 0 -> T1 5 3 2 -> T3 7 4 3 -> T0 7 5 3 -> T2 10 5 5 -> T4 10 5 7
+  Safe sequence T1 T3 T0 T2 T4; Available now 2 3 0
+Request 2 (line 22): REQ T4 3 3 0 -> WAIT: resources not available
+  Request 3 3 0 > Available 2 3 0; state unchanged
+Request 3 (line 23): REQ T0 0 2 0 -> DENIED: unsafe state
+  Safety check: work 2 1 0 -> stuck
+  T0 T1 T2 T3 T4 cannot finish; rolled back, state unchanged
+Final state:
+  Available: 2 3 0
+  T0: allocation 0 1 0  max 7 5 3  need 7 4 3
+  T1: allocation 3 0 2  max 3 2 2  need 0 2 0
+  T2: allocation 3 0 2  max 9 0 2  need 6 0 0
+  T3: allocation 2 1 1  max 2 2 2  need 0 1 1
+  T4: allocation 0 0 2  max 4 3 3  need 4 3 1
+Requests: 3 (granted 1, exceeds need 0, wait 1, unsafe 1)
 ```
 
-- The lines come in this order: `resources`, `available`, one `process` line per process (P0, P1, …
-  in increasing order, without gaps), then any number of `request` lines.
-- A process id may be written `P3` or `3`.
-- Invalid input gives one stderr line and exit status 1, for example
-  `Invalid bank input at line 4: allocation exceeds max (P1, R1)`.
-- A valid input always exits with status 0, whatever the safety and request results are.
+Every value §6 gives is in this output: Available 3 3 2, the safe sequence T1 T3 T0 T2 T4, and
+the three results GRANTED, WAIT: resources not available and DENIED: unsafe state.
 
-### Hand-computed example (`tests/deadlock/bank-classic.txt`)
+### More hand-computed cases
 
-This is the classic textbook state (5 processes, 3 resource types), **not** the §6 example. Need is
-Max − Allocation:
+- `bank-classic.txt`: the §6 state with seven requests, which covers every outcome:
 
-| Process | Allocation | Max | Need |
-|---------|-----------|-----|------|
-| P0 | 0 1 0 | 7 5 3 | 7 4 3 |
-| P1 | 2 0 0 | 3 2 2 | 1 2 2 |
-| P2 | 3 0 2 | 9 0 2 | 6 0 0 |
-| P3 | 2 1 1 | 2 2 2 | 0 1 1 |
-| P4 | 0 0 2 | 4 3 3 | 4 3 1 |
+  | # | Request | Check | Result | Available after |
+  |---|---------|-------|--------|-----------------|
+  | 1 | T1 1 0 2 | as in the check case | GRANTED | 2 3 0 |
+  | 2 | T4 3 3 0 | 3 > Available 2 | WAIT: resources not available | 2 3 0 |
+  | 3 | T0 0 2 0 | tentative Work 2 1 0 fits no Need | DENIED: unsafe state, rolled back | 2 3 0 |
+  | 4 | T3 0 2 1 | 2 > Need 1 (R1) | DENIED: exceeds need | 2 3 0 |
+  | 5 | T1 0 2 0 | ≤ Need 0 2 0, ≤ Available 2 3 0; tentative Work 2 1 0 → T1 (Need 0 0 0) → 5 3 2 → T3 → T0 → T2 → T4 | GRANTED | 2 1 0 |
+  | 6 | T3 0 1 0 | tentative Work 2 0 0 → T1 → 5 2 2 → T3 (Need 0 0 1) → 7 4 3 → T0 → T2 → T4 | GRANTED | 2 0 0 |
+  | 7 | T2 0 0 0 | zero request, current state safe | GRANTED | 2 0 0 |
 
-Initial safety check, with Work = Available = 3 3 2:
+  Request 5 shows that the denial of request 3 really restored the state: had its tentative
+  allocation stayed, Available would be 2 1 0 and request 5 (0 2 0) would have to WAIT.
+- `bank-smallest.txt`: Available 2, Need 3/1/2. T1 and T2 both fit first; after T1 the
+  smallest fitting process is T0, so the sequence is T1 T0 T2, not T1 T2 T0.
+- `bank-unsafe.txt`: only T2 can finish, so the initial state is UNSAFE, and zero and non-zero
+  requests are denied as unsafe.
+- `bank-boundary.txt`: `INT_MAX` values.
+- `bank-rollback.txt` and `bank-same-process.txt`: the regressions for Issues #4 and #5, see
+  [Rollback regression](#rollback-regression-issue-4) and
+  [Same process after a denial](#same-process-after-a-denial-issue-5).
 
-| Step | Processes with Need ≤ Work | Chosen (smallest) | Work after |
-|------|----------------------------|-------------------|------------|
-| 1 | P1 (1 2 2), P3 (0 1 1) | P1 | 3 3 2 + 2 0 0 = 5 3 2 |
-| 2 | P3 (0 1 1), P4 (4 3 1) | P3 | 5 3 2 + 2 1 1 = 7 4 3 |
-| 3 | P0 (7 4 3), P2 (6 0 0), P4 | P0 | 7 4 3 + 0 1 0 = 7 5 3 |
-| 4 | P2, P4 | P2 | 7 5 3 + 3 0 2 = 10 5 5 |
-| 5 | P4 | P4 | 10 5 5 + 0 0 2 = 10 5 7 |
-
-Result: SAFE, sequence **P1 P3 P0 P2 P4**. The requests that follow:
-
-| # | Request | Check | Result | Available after |
-|---|---------|-------|--------|-----------------|
-| 1 | P1 1 0 2 | ≤ Need 1 2 2, ≤ Available 3 3 2; tentative Work 2 3 0 → P1 P3 P0 P2 P4 | GRANTED | 2 3 0 |
-| 2 | P4 3 3 0 | ≤ Need 4 3 1; 3 > Available 2 | DENIED (resources unavailable) | 2 3 0 |
-| 3 | P0 0 2 0 | ≤ Need, ≤ Available; tentative Work 2 1 0 fits no Need (P1 needs 0 2 0, P3 needs 0 1 1) | DENIED (unsafe), rolled back | 2 3 0 |
-| 4 | P3 0 2 1 | 2 > Need 1 (R1) | DENIED (exceeds need) | 2 3 0 |
-| 5 | P1 0 2 0 | ≤ Need 0 2 0, ≤ Available 2 3 0; tentative Work 2 1 0 → P1 (Need 0 0 0) → 5 3 2 → P3 → P0 → P2 → P4 | GRANTED | 2 1 0 |
-| 6 | P3 0 1 0 | tentative Work 2 0 0 → P1 → 5 2 2 → P3 (Need 0 0 1) → 7 4 3 → P0 → P2 → P4 | GRANTED | 2 0 0 |
-| 7 | P2 0 0 0 | zero request, current state safe | GRANTED | 2 0 0 |
-
-- Request 5 shows that the denial of request 3 really restored the state. Had the tentative
-  allocation of request 3 stayed, Available would be 2 1 0, and request 5 (0 2 0) would have been
-  *resources unavailable*.
-- Requests 5 and 6 together show that grants accumulate.
-- The full expected output is `tests/expected/bank-classic.txt`; it was written by hand before
-  the program was run. The other hand-computed cases are:
-  - `bank-smallest.txt`: Available 2, Need 3/1/2. P1 and P2 both fit first; after P1 the
-    smallest fitting process is P0, so the sequence is P1 P0 P2, not P1 P2 P0.
-  - `bank-unsafe.txt`: only P2 can finish, so the state is UNSAFE, and zero and non-zero requests
-    are denied as unsafe.
-  - `bank-boundary.txt`: `INT_MAX` values.
-  - `bank-rollback.txt`: the rollback regression, see
-    [Rollback regression](#rollback-regression-issue-4).
+The expected outputs of these cases were computed by hand when the provisional format was in use.
+For the §6 format they were converted mechanically (names T<i>, no brackets, the §6 result
+words, the new line numbers); no value was recomputed and none was taken from program output.
 
 ## Module C2: Deadlock Detection and Recovery
 
-> **Provisional interface.** The command name `deadlock detect` and the rules below (detection
-> with Available, Allocation and Request; the victim holds the fewest units, ties go to the higher
-> PID; detection runs again after every recovery step) come from the course guide. The detailed
-> specification §6 is **not available yet**, so the input format, the output layout and the
-> process numbering (P0, P1, …) are our own interim choices for local testing. They are **not**
-> the official format, and the output has **not** been checked against the instructor's worked
-> example. They live in `src/deadlock/detect_input.c` and `src/deadlock/cli.c` only.
-
 ```bash
-./minios deadlock detect <input-file>
+./minios deadlock detect FILE
 ```
-
-Like C1, C2 works on **simulated** processes and resources: no threads or processes are created.
 
 ### Architecture
 
 | File | Role |
 |------|------|
 | `src/deadlock/detect.h`, `detect.c` | The algorithm. `DetectState` holds *n* processes, *m* resource types, Available, Allocation, Request and a `terminated` flag per process. It provides `detect_validate`, `detect_run` (detection), `detect_choose_victim`, `detect_terminate` and `detect_recover` (the whole loop). It has no I/O, file format or command line. Recovery steps are reported through two optional callbacks, so the CLI can print them and the unit test can record them. |
-| `src/deadlock/detect_input.c` | The parser for the provisional input format. It produces a validated `DetectState`. |
-| `src/deadlock/input.h`, `input.c` | The line reader shared by both provisional parsers. It was moved out of `bank_input.c` unchanged, except that the `bank` in error messages became a parameter. All C1 outputs and error messages stay byte for byte the same. |
-| `src/deadlock/cli.c` | `deadlock detect`: loads, runs, prints (provisional output). |
+| `src/deadlock/detect_input.c` | The parser. It produces a validated `DetectState`. |
+| `src/deadlock/input.h`, `input.c` | The line reader shared by both parsers: tokens, keywords, counts, matrix rows, process ids. |
+| `src/deadlock/cli.c` | `deadlock detect`: loads, runs, prints. |
 
-- `banker.c` is unchanged. C2 reuses its size limits (100 processes, 20 resource types) and its
-  `BANK_AT` matrix macro.
+- C2 reuses the size limits of `banker.h` (100 processes, 20 resource types) and its `BANK_AT`
+  matrix macro.
 - **Validation:** every value is a non-negative `int`, and Available + total Allocation ≤
   `INT_MAX` for every resource. Work starts at Available and only gains allocations, and
   recovery only moves units from Allocation to Available. So neither can overflow.
@@ -1165,14 +1251,14 @@ Like C1, C2 works on **simulated** processes and resources: no threads or proces
 
 An UNSAFE state is not necessarily deadlocked: it only means that a deadlock *could* happen if
 processes asked for their full Need. Detection reports only processes that cannot proceed with
-what they are waiting for right now. Both use the same scan: the **smallest-numbered** eligible process at every step, rescanning
-from P0. For detection, the deadlocked set does not depend on this order; the order only makes
-the printed sequence deterministic.
+what they are waiting for right now. Both use the same scan: the **smallest-numbered** eligible
+process at every step, rescanning from T0. For detection, the deadlocked set does not depend on
+this order; the order only makes the printed sequence deterministic.
 
 ### Detection
 
 `detect_run` never modifies the state. Work and Finish are copies:
-1. Work = Available. Finish[i] = true if P*i* is terminated or holds nothing; false otherwise.
+1. Work = Available. Finish[i] = true if T*i* is terminated or holds nothing; false otherwise.
 2. Find the smallest-numbered unfinished process with Request ≤ Work.
 3. Work += its Allocation; Finish = true. This release is **only hypothetical**: Available does
    not change.
@@ -1198,63 +1284,46 @@ the printed sequence deterministic.
 - At most *n* rounds are possible.
 - The surviving processes keep their Allocation and Request. Detection only shows that their
   requests *can* now be met; it does not grant them.
-- **Provisional decision:** a process whose Request can never be met (Allocation + Request
-  exceeds every unit that exists) is deadlocked by the algorithm's definition, so it is reported
-  and recovered like any other.
+- **Our decisions** (not fixed by §6): a process that holds nothing is never deadlocked (the
+  standard algorithm); "units held" is the plain sum over all resource types; a process whose
+  Request can never be met is deadlocked by the algorithm's definition, so it is reported and
+  recovered like any other.
 
-### Provisional input format
-
-```text
-# comment (anywhere on a line)
-resources 3
-available 0 0 0
-process P0 allocation 0 1 0 request 0 0 0
-process P1 allocation 2 0 0 request 2 0 2
-...
-```
-
-- The lines come in this order: `resources`, `available`, then one `process` line per process
-  (P0, P1, … in increasing order, without gaps). A process id may be written `P3` or `3`.
-- Invalid input gives one stderr line and exit status 1, for example
-  `Invalid detect input at line 2: '-1' is not an integer in 0..2147483647`. A Banker file given
-  to `detect` is rejected at its first `process` line (`max` instead of `request`).
-- A valid input always exits with status 0, whether or not there was a deadlock.
-
-### Output (provisional)
+### Example
 
 Output for `tests/deadlock/detect-tie.txt`, computed by hand first (see
 [Module C2 tests](#module-c2-tests)):
 
 ```text
-Deadlock detection (provisional input format): 5 processes, 3 resource types
+Deadlock detection: 5 processes, 3 resource types
 Initial state:
-  Available: [0 0 0]
-  P0: allocation [0 1 0]  request [0 0 0]
-  P1: allocation [2 0 0]  request [2 0 2]
-  P2: allocation [3 0 3]  request [0 0 1]
-  P3: allocation [2 1 1]  request [1 0 0]
-  P4: allocation [0 0 2]  request [0 0 2]
-  Total units (Available + Allocation): [7 2 6]
-Detection 1: work [0 0 0] -> P0 [0 1 0] -> stuck
-  DEADLOCK: P1 P2 P3 P4
-Recovery 1: units held: P1 2, P2 6, P3 4, P4 2 -> victim P4 (fewest units; tied: P1 P4; highest PID wins)
-  P4 terminated: released [0 0 2], Available now [0 0 2]
-Detection 2: work [0 0 2] -> P0 [0 1 2] -> P2 [3 1 5] -> P1 [5 1 5] -> P3 [7 2 6]
-  Terminated (excluded): P4
+  Available: 0 0 0
+  T0: allocation 0 1 0  request 0 0 0
+  T1: allocation 2 0 0  request 2 0 2
+  T2: allocation 3 0 3  request 0 0 1
+  T3: allocation 2 1 1  request 1 0 0
+  T4: allocation 0 0 2  request 0 0 2
+  Total units (Available + Allocation): 7 2 6
+Detection 1: work 0 0 0 -> T0 0 1 0 -> stuck
+  DEADLOCK: T1 T2 T3 T4
+Recovery 1: units held: T1 2, T2 6, T3 4, T4 2 -> victim T4 (fewest units; tied: T1 T4; highest PID wins)
+  T4 terminated: released 0 0 2, Available now 0 0 2
+Detection 2: work 0 0 2 -> T0 0 1 2 -> T2 3 1 5 -> T1 5 1 5 -> T3 7 2 6
+  Terminated (excluded): T4
   NO DEADLOCK
 Final state:
-  Available: [0 0 2]
-  P0: allocation [0 1 0]  request [0 0 0]
-  P1: allocation [2 0 0]  request [2 0 2]
-  P2: allocation [3 0 3]  request [0 0 1]
-  P3: allocation [2 1 1]  request [1 0 0]
-  P4: terminated
-  Total units (Available + Allocation): [7 2 6], unchanged
-Result: deadlock resolved after 1 recovery step, terminated: P4
+  Available: 0 0 2
+  T0: allocation 0 1 0  request 0 0 0
+  T1: allocation 2 0 0  request 2 0 2
+  T2: allocation 3 0 3  request 0 0 1
+  T3: allocation 2 1 1  request 1 0 0
+  T4: terminated
+  Total units (Available + Allocation): 7 2 6, unchanged
+Result: deadlock resolved after 1 recovery step, terminated: T4
 ```
 
 - Each `Detection k` line shows Work at the start and after every process that could finish.
-  `-> stuck` means some processes could not finish.
+  `-> stuck` means some processes could not finish; the `DEADLOCK:` line is the deadlocked set.
 - `Holding nothing (cannot be deadlocked)` and `Terminated (excluded)` appear only when some
   process is in that group.
 - `docs/evidence/c2-detect-runs.txt` records this run and a run with **two recovery steps**
@@ -1392,7 +1461,7 @@ make tsan-race   # controlled experiment: the data race of sync race --unsafe (p
   - `tests/run-sync-tests.sh` (Module B, 141 tests, see [Module B tests: common rules](#module-b-tests-common-rules), [Module B1 tests](#module-b1-tests),
     [Module B2 tests](#module-b2-tests), [Module B3 tests](#module-b3-tests) and
     [Module B4 tests](#module-b4-tests));
-  - `tests/run-deadlock-tests.sh` (Module C, 71 tests including the Banker and detection unit
+  - `tests/run-deadlock-tests.sh` (Module C, 81 tests including the Banker and detection unit
     tests, see [Module C1 tests](#module-c1-tests) and [Module C2 tests](#module-c2-tests));
   - `tests/run-variant-tests.sh` (variant generator, 55 tests including its unit test, see
     [Variant generator tests](#variant-generator-tests));
@@ -1414,7 +1483,7 @@ make tsan-race   # controlled experiment: the data race of sync race --unsafe (p
 - `make asan` runs the same tests except the `ulimit -v` ones: AddressSanitizer reserves a huge amount
   of virtual memory and cannot start under `ulimit -v`. It also skips the Module B time-limit
   tests, which need the separate 200 ms build. So `make asan` reports 98 (Module A), 129
-  (Module B), 69 (Module C), 55 (variant generator), 24 and 23 tests.
+  (Module B), 79 (Module C), 55 (variant generator), 24 and 23 tests.
 - `make tsan` covers the threaded code only. Module C and the variant generator create no
   threads, so they are checked by `make test` and `make asan`.
 - `make asan` builds separate binaries under `build/` (`build/minios-asan`, `build/test_parser-asan`).
@@ -1647,31 +1716,38 @@ line of its own. `report()` now finishes the line.
 `tests/run-deadlock-tests.sh` (`bash tests/run-deadlock-tests.sh` after `make`). The Banker's
 algorithm is deterministic, so its outputs are compared byte for byte with expected files. Every
 expected file was **computed by hand before the program was run**; none was produced by
-the program.
+the program. The older ones were computed for the provisional format and converted to the §6
+format mechanically (names, brackets, result words, line numbers), without recomputing a value.
 
 | Expected file | What it covers |
 |---------------|----------------|
-| `bank-classic.txt` | A safe initial state, plus seven requests: granted; resources unavailable; unsafe (rolled back); exceeds need; a request that is granted only because the unsafe one was rolled back; accumulated grants; a zero request |
-| `bank-smallest.txt` | Smallest eligible process at every step (P1 P0 P2, not the single-pass P1 P2 P0) |
-| `bank-unsafe.txt` | An unsafe initial state; zero and non-zero requests denied as unsafe; unavailable |
+| `bank-spec-check.txt` | **The §6 check case:** Available 3 3 2, safe sequence T1 T3 T0 T2 T4, then GRANTED, WAIT: resources not available, DENIED: unsafe state. A second test checks these values one by one |
+| `bank-format-variants.txt` | The same case written with the other accepted spellings (`Processes:`, `TOTAL`, unlabelled rows, allocation before max, `req`, `t4`, `0`): the same output |
+| `bank-classic.txt` | A safe initial state, plus seven requests: granted; wait; unsafe (rolled back); exceeds need; a request that is granted only because the unsafe one was rolled back; accumulated grants; a zero request |
+| `bank-smallest.txt` | Smallest eligible process at every step (T1 T0 T2, not the single-pass T1 T2 T0) |
+| `bank-unsafe.txt` | An unsafe initial state (with a Max above the Total); zero and non-zero requests denied as unsafe; wait |
 | `bank-boundary.txt` | `INT_MAX` values: totals of exactly `INT_MAX`, Work reaching `INT_MAX`, a request of `INT_MAX` units |
-| `bank-rollback.txt` | Rollback regression: unsafe after a tentative allocation, exceeds need, unavailable, then a grant that needs the restored state (see below) |
-| `bank-same-process.txt` | Same process after a denial: P1 is denied as unsafe, then a smaller valid request of P1 is granted on the restored state (see [Same process after a denial](#same-process-after-a-denial-issue-5)) |
+| `bank-rollback.txt` | Rollback regression: unsafe after a tentative allocation, exceeds need, wait, then a grant that needs the restored state (see below) |
+| `bank-same-process.txt` | Same process after a denial: T1 is denied as unsafe, then a smaller valid request of T1 is granted on the restored state (see [Same process after a denial](#same-process-after-a-denial-issue-5)) |
 
 Further cases:
-- **Invalid input files (16 in `tests/invalid/bank-*.txt`):**
-  - Allocation > Max; a negative value; a value above `INT_MAX`; `3x`;
-  - Available + Allocation above `INT_MAX`;
-  - a wrong number of values;
-  - missing `resources`/`available`/`process` lines; `resources 0`;
-  - processes out of order; a request for an unknown process;
-  - lines in the wrong order; an unknown keyword.
+- **Invalid input files (21 in `tests/invalid/bank-*.txt`, plus a detection file given to
+  `bank`):**
+  - Allocation > Max; Allocation of a resource adding up to more than its Total;
+  - a negative value; a value above `INT_MAX`; `3x`;
+  - a wrong number of total values, of row values or of request values;
+  - a bad row label (`Tx`) and a label of the wrong row (`T2` as the second row);
+  - a matrix with too few rows; `max` given twice; `processes` given twice;
+  - missing `processes`, `total` or `allocation`; an empty file; `resources 0`;
+  - a `REQ` line before the matrices; a request for an unknown process; an unknown keyword.
 
-  Each must give exactly one stderr line with the line number, empty stdout and exit status 1.
+  Each must give exactly one stderr line (with the line number where there is one), empty stdout
+  and exit status 1. Every expected message is written in the test script.
 - **CLI errors:** a missing file, a directory, and missing, extra or unknown arguments.
 - **Generated inputs:**
   - 101 processes (rejected);
-  - the largest state, 100 processes × 20 resources with 100 zero requests (must succeed);
+  - the largest state, 100 processes × 20 resources with 100 zero requests (must succeed, with
+    Available 5 for every resource);
   - a 16 MB line under `ulimit -v 8000` (normal build only), which must give `out of memory`.
 - **Rollback regression (5 `(rollback)` tests besides `bank-rollback.txt` above)**, see [Rollback regression](#rollback-regression-issue-4).
 - **Same process after a denial (2 `(same process)` tests besides `bank-same-process.txt`
@@ -1688,7 +1764,7 @@ Further cases:
   - zero requests on safe and unsafe states; invalid process numbers and negative requests;
   - the rollback regression (8 checks, below);
   - a valid request of the same process after its unsafe denial (6 checks, below);
-  - `INT_MAX` boundaries.
+  - `INT_MAX` boundaries; the four result words of §6.
 
 #### Rollback regression (Issue #4)
 
@@ -1698,35 +1774,36 @@ before it. The expected values are **computed by hand**, not copied from program
 other tests compare with a snapshot copied from the program's own state. This test covers all
 three kinds of denial:
 
-- **unsafe:** the request passes both checks, is allocated tentatively, fails the safety check and
-  is rolled back;
-- **exceeds need** and **resources unavailable:** the request is rejected before any allocation.
+- **unsafe** (`DENIED: unsafe state`): the request passes both checks, is allocated tentatively,
+  fails the safety check and is rolled back;
+- **exceeds need** (`DENIED: exceeds need`) and **resources not available**
+  (`WAIT: resources not available`): the request is rejected before any allocation.
 
 The state (`tests/deadlock/bank-rollback.txt`). Need = Max − Allocation, and the total units per
 resource (Available + Allocation) are 4 3 3:
 
 | Process | Allocation | Max | Need |
 |---------|-----------|-----|------|
-| P0 | 1 0 1 | 3 2 2 | 2 2 1 |
-| P1 | 1 1 0 | 3 1 2 | 2 0 2 |
-| P2 | 0 0 1 | 0 1 1 | 0 1 0 |
-| P3 | 1 1 1 | 2 2 2 | 1 1 1 |
+| T0 | 1 0 1 | 3 2 2 | 2 2 1 |
+| T1 | 1 1 0 | 3 1 2 | 2 0 2 |
+| T2 | 0 0 1 | 0 1 1 | 0 1 0 |
+| T3 | 1 1 1 | 2 2 2 | 1 1 1 |
 
-Available 1 1 0. Initial safety check: Work 1 1 0 → P2 1 1 1 → P3 2 2 2 → P0 3 2 3 → P1 4 3 3,
+Available 1 1 0. Initial safety check: Work 1 1 0 → T2 1 1 1 → T3 2 2 2 → T0 3 2 3 → T1 4 3 3,
 so the state is SAFE.
 
 | # | Request | Hand computation | Result | Available / Allocation / Need after |
 |---|---------|------------------|--------|-------------------------------------|
-| 1 | P0 1 0 0 | ≤ Need 2 2 1, ≤ Available 1 1 0. Tentative: Available 0 1 0, Allocation(P0) 2 0 1, Need(P0) 1 2 1. Work 0 1 0 → P2 0 1 1 → no Need fits (P0, P1 and P3 each need 1–2 units of R0) | DENIED (unsafe), rolled back | unchanged: 1 1 0 / initial / initial |
-| 2 | P2 1 0 0 | 1 > Need(P2) R0 = 0 (Available R0 = 1 would allow it) | DENIED (exceeds need) | unchanged |
-| 3 | P1 2 0 0 | ≤ Need 2 0 2; 2 > Available R0 = 1 | DENIED (resources unavailable) | unchanged |
-| 4 | P3 1 0 0 | ≤ Need 1 1 1, ≤ Available 1 1 0. Tentative Work 0 1 0 → P2 0 1 1 → P3 2 2 2 → P0 3 2 3 → P1 4 3 3 | GRANTED | Available 0 1 0, Allocation(P3) 2 1 1, Need(P3) 0 1 1, other rows unchanged |
+| 1 | T0 1 0 0 | ≤ Need 2 2 1, ≤ Available 1 1 0. Tentative: Available 0 1 0, Allocation(T0) 2 0 1, Need(T0) 1 2 1. Work 0 1 0 → T2 0 1 1 → no Need fits (T0, T1 and T3 each need 1–2 units of R0) | DENIED: unsafe state, rolled back | unchanged: 1 1 0 / initial / initial |
+| 2 | T2 1 0 0 | 1 > Need(T2) R0 = 0 (Available R0 = 1 would allow it) | DENIED: exceeds need | unchanged |
+| 3 | T1 2 0 0 | ≤ Need 2 0 2; 2 > Available R0 = 1 | WAIT: resources not available | unchanged |
+| 4 | T3 1 0 0 | ≤ Need 1 1 1, ≤ Available 1 1 0. Tentative Work 0 1 0 → T2 0 1 1 → T3 2 2 2 → T0 3 2 3 → T1 4 3 3 | GRANTED | Available 0 1 0, Allocation(T3) 2 1 1, Need(T3) 0 1 1, other rows unchanged |
 
-- The partial Work **0 1 1** after P2 in request 1 shows that the safety check really ran on the
-  tentative state. Starting from the original Available 1 1 0, it would have been 1 1 1, and P3
+- The partial Work **0 1 1** after T2 in request 1 shows that the safety check really ran on the
+  tentative state. Starting from the original Available 1 1 0, it would have been 1 1 1, and T3
   could have finished next.
 - Request 4 depends on the rollback: had request 1's tentative allocation stayed, Available R0
-  would be 0 and request 4 would be denied as *resources unavailable*.
+  would be 0 and request 4 would be denied as *WAIT: resources not available*.
 
 The test runs at two levels:
 
@@ -1741,11 +1818,13 @@ The test runs at two levels:
   with the hand-written `tests/expected/bank-rollback.txt`. The CLI prints the whole state only
   before the first and after the last request; it does not print the state after each request.
   So the script also builds four inputs from the same state that contain **denied requests
-  only**: each kind alone, and all three plus a repeated unsafe request. For each one it extracts
-  the `Initial state` and `Final state` blocks from the output and compares Available,
-  Allocation and Need **separately** with literal values written in the script. It also checks
-  that the two blocks are identical. A last test checks that the final state of
-  `bank-rollback.txt`, after the grant, equals the hand-computed values.
+  only**: each kind alone, and all three plus a repeated unsafe request. For each one it checks
+  the result line with its §6 word and a detail line, extracts the `Initial state` and
+  `Final state` blocks from the output and compares Available, Allocation and Need
+  **separately** with literal values written in the script. It also checks that the two blocks
+  are identical. A last test checks that the final state of `bank-rollback.txt`, after the
+  grant, equals the hand-computed values. These checks were adapted to the §6 format without
+  removing any of them; each denial now also has to show its §6 result word.
 
 Run:
 
@@ -1757,14 +1836,20 @@ make && make build/test_banker && MINIOS=./minios TEST_BANKER=build/test_banker 
 ```
 
 Expected result: every `(bank)`, `(rollback)` and unit line prints `PASS`, and the suite ends
-with `Total: 71, passed: 71, failed: 0` (69 under `make asan`, which skips the `ulimit -v` tests).
+with `Total: 81, passed: 81, failed: 0` (79 under `make asan`, which skips the `ulimit -v` tests).
 The suite included 37 tests when this regression was added; the C2 tests and the Issue #5 tests
 came later.
 If a denial changes the state, the failing test prints the difference, for example
 `Final Need: got [...], want [...]`.
 
-Checking that the tests catch real bugs (counts measured when this regression was added, before
-the Issue #5 tests; for those, see the next section):
+Checking that the tests catch real bugs: in the §6 format, each of the four rollback bugs below
+(no rollback; Available only; Available and Allocation but not Need; Allocation and Need but not
+Available) makes 12 Module C tests fail: the expected-output comparisons of the §6 check case,
+its format variant, `bank-classic`, `bank-unsafe`, `bank-rollback` and `bank-same-process`, the
+three rollback tests that contain the unsafe denial, both Issue #5 tests and the unit test (5–6
+of its Issue #4 checks and 3 of its Issue #5 checks). The exceeds-need-only and wait-only tests
+pass, as they must: those requests are rejected before any tentative allocation. The detailed
+counts below were measured in the provisional format, when this regression was added:
 
 | Injected bug | Detected by |
 |--------------|-------------|
@@ -1788,25 +1873,25 @@ per resource (Available + Allocation) are 5 3 3:
 
 | Process | Allocation | Max | Need |
 |---------|-----------|-----|------|
-| P0 | 1 0 0 | 3 1 2 | 2 1 2 |
-| P1 | 1 1 0 | 4 2 1 | 3 1 1 |
-| P2 | 0 1 1 | 0 2 2 | 0 1 1 |
-| P3 | 1 0 1 | 2 1 1 | 1 1 0 |
+| T0 | 1 0 0 | 3 1 2 | 2 1 2 |
+| T1 | 1 1 0 | 4 2 1 | 3 1 1 |
+| T2 | 0 1 1 | 0 2 2 | 0 1 1 |
+| T3 | 1 0 1 | 2 1 1 | 1 1 0 |
 
-Available 2 1 1. Initial safety check: Work 2 1 1 → P2 2 2 2 → P0 3 2 2 → P1 4 3 2 → P3 5 3 3,
-so the state is SAFE (P0 and P1 do not fit at first; after P2 the scan restarts from P0).
+Available 2 1 1. Initial safety check: Work 2 1 1 → T2 2 2 2 → T0 3 2 2 → T1 4 3 2 → T3 5 3 3,
+so the state is SAFE (T0 and T1 do not fit at first; after T2 the scan restarts from T0).
 
-| # | Request | Hand computation | Result | Available / Allocation(P1) / Need(P1) after |
+| # | Request | Hand computation | Result | Available / Allocation(T1) / Need(T1) after |
 |---|---------|------------------|--------|---------------------------------------------|
-| 1 | P1 2 0 0 | ≤ Need 3 1 1, ≤ Available 2 1 1. Tentative: Available 0 1 1, Allocation(P1) 3 1 0, Need(P1) 1 1 1. Work 0 1 1 → P2 0 2 2 → no Need fits (P0, P1 and P3 each need R0, which stays 0) | DENIED (unsafe), rolled back | unchanged: 2 1 1 / 1 1 0 / 3 1 1 |
-| 2 | P1 1 0 0 | ≤ Need 3 1 1, ≤ Available 2 1 1. Tentative: Available 1 1 1, Allocation(P1) 2 1 0, Need(P1) 2 1 1. Work 1 1 1 → P2 1 2 2 → P3 2 2 3 → P0 3 2 3 → P1 5 3 3 | GRANTED, safe sequence P2 P3 P0 P1 | 1 1 1 / 2 1 0 / 2 1 1; P0, P2, P3 unchanged |
+| 1 | T1 2 0 0 | ≤ Need 3 1 1, ≤ Available 2 1 1. Tentative: Available 0 1 1, Allocation(T1) 3 1 0, Need(T1) 1 1 1. Work 0 1 1 → T2 0 2 2 → no Need fits (T0, T1 and T3 each need R0, which stays 0) | DENIED: unsafe state, rolled back | unchanged: 2 1 1 / 1 1 0 / 3 1 1 |
+| 2 | T1 1 0 0 | ≤ Need 3 1 1, ≤ Available 2 1 1. Tentative: Available 1 1 1, Allocation(T1) 2 1 0, Need(T1) 2 1 1. Work 1 1 1 → T2 1 2 2 → T3 2 2 3 → T0 3 2 3 → T1 5 3 3 | GRANTED, safe sequence T2 T3 T0 T1 | 1 1 1 / 2 1 0 / 2 1 1; T0, T2, T3 unchanged |
 
-- The partial Work **0 2 2** after P2 in request 1 shows that the check ran on the tentative
+- The partial Work **0 2 2** after T2 in request 1 shows that the check ran on the tentative
   state; from the original Available 2 1 1 it would have been 2 2 2.
 - Request 2 depends on the rollback: had request 1's tentative allocation stayed, Available R0
-  would be 0 and request 2 would be denied as *resources unavailable*.
+  would be 0 and request 2 would be denied as *WAIT: resources not available*.
 - The final Work 5 3 3 equals the total units, and the safe sequence after the grant
-  (P2 P3 P0 P1) differs from the initial one (P2 P0 P1 P3), so it is really recomputed.
+  (T2 T3 T0 T1) differs from the initial one (T2 T0 T1 T3), so it is really recomputed.
 
 The test runs at two levels:
 
@@ -1817,8 +1902,9 @@ The test runs at two levels:
 - **CLI** (`tests/run-deadlock-tests.sh`, 3 tests): `bank-same-process.txt` is compared byte for
   byte with the hand-written `tests/expected/bank-same-process.txt`. A `(same process)` test runs
   the denial alone and compares the `Initial state` and `Final state` blocks with literal values
-  in the script. Another runs both requests and checks the `GRANTED, safe sequence P2 P3 P0 P1`
-  and `Available now: [1 1 1]` lines and the final Available, Allocation and Need.
+  in the script. Another runs both requests and checks the
+  `Request 2 (line 19): REQ T1 1 0 0 -> GRANTED` and `Safe sequence T2 T3 T0 T1; Available now 1 1 1`
+  lines and the final Available, Allocation and Need.
 
 Run:
 
@@ -1832,8 +1918,8 @@ make && make build/test_banker && MINIOS=./minios TEST_BANKER=build/test_banker 
 
 Expected result: the `(bank) tests/deadlock/bank-same-process.txt` line, both `(same process)`
 lines and every `same process:` unit check print `PASS`. The unit test ends with
-`Total: 38, passed: 38, failed: 0`, and the Module C suite with `Total: 71, passed: 71, failed: 0`
-(69 under `make asan`).
+`Total: 38, passed: 38, failed: 0`, and the Module C suite with `Total: 81, passed: 81, failed: 0`
+(79 under `make asan`).
 
 Checking that the test catches real bugs (each bug injected into the rollback in `bank_request`,
 in a temporary copy outside the repository):
@@ -1860,24 +1946,25 @@ negative control checks that it rejects an output with the wrong victim.
 | Expected file | What it covers (requirement) |
 |---------------|------------------------------|
 | `detect-none.txt` | No deadlock (textbook state): NO DEADLOCK, nobody terminated, state unchanged (1, 10) |
-| `detect-two.txt` | Simple two-process deadlock; equal units, so the higher PID (P1) is the victim (2, 5) |
-| `detect-tie.txt` | Deadlock of four processes; P1 and P4 tie on 2 units → P4; one step (3, 5) |
-| `detect-fewest.txt` | P0 (2 units) is chosen over P1 (3 units) despite its lower PID. P2 (1 unit, can finish) and P3 (0 units, waiting) are never chosen (4, 7, 8) |
-| `detect-multi.txt` | **Two recovery steps** (P3, then P1). Detection runs again after each; P0 and P2 survive (6, 9, 11) |
-| `detect-boundary.txt` | `INT_MAX` values. P0 holds 2 × `INT_MAX` units, which would wrap in an `int`; the victim must be P1 (12) |
+| `detect-two.txt` | Simple two-process deadlock; equal units, so the higher PID (T1) is the victim (2, 5) |
+| `detect-tie.txt` | Deadlock of four processes; T1 and T4 tie on 2 units → T4; one step (3, 5) |
+| `detect-fewest.txt` | T0 (2 units) is chosen over T1 (3 units) despite its lower PID. T2 (1 unit, can finish) and T3 (0 units, waiting) are never chosen (4, 7, 8) |
+| `detect-multi.txt` | **Two recovery steps** (T3, then T1). Detection runs again after each; T0 and T2 survive (6, 9, 11) |
+| `detect-boundary.txt` | `INT_MAX` values. T0 holds 2 × `INT_MAX` units, which would wrap in an `int`; the victim must be T1 (12) |
 | `detect-zero.txt` | All zeros; a waiting process that holds nothing is not deadlocked (8, 12) |
 
 Further cases:
-- **Invalid input files (13 in `tests/invalid/detect-*.txt`), plus a Banker file given to
+- **Invalid input files (14 in `tests/invalid/detect-*.txt`), plus a Banker file given to
   `detect`:** a negative Available or Request; a value above `INT_MAX`; `3x`; Available +
-  Allocation above `INT_MAX`; a wrong row length; processes out of order; missing `resources`,
-  `available` or `process` lines; `resources` given twice; 21 resource types; a `request` line.
-  Each one must give exactly one stderr line, empty stdout and exit status 1 (13).
+  Allocation above `INT_MAX`; a wrong row length; a label of the wrong row; the matrices before
+  `available`; missing `processes` or `request`; an empty file; `resources` given twice;
+  21 resource types; a Banker `REQ` line. Each one must give exactly one stderr line, empty
+  stdout and exit status 1 (13).
 - **CLI errors:** a missing file, a directory, and missing, extra or unknown arguments (13).
 - **Generated inputs:**
   - 101 processes (rejected);
   - the largest state, 100 processes × 20 resources in a ring where all 100 are deadlocked with
-    1 unit each. One step (victim P99) unwinds the whole ring, and the replay checker agrees.
+    1 unit each. One step (victim T99) unwinds the whole ring, and the replay checker agrees.
   - a 16 MB line under `ulimit -v 8000` (normal build only), which must give `out of memory` (14).
 - **Unit test `tests/test_detect.c` (29 checks).** It calls the algorithm directly and compares
   with hand-computed literal arrays, so the victim rule and the recovery loop are tested
@@ -1891,10 +1978,10 @@ Further cases:
   - `detect_terminate`: the exact release; terminating twice or out of range is rejected; the
     terminated process is never evaluated or chosen again (11);
   - `detect_recover` recorded through its callbacks:
-    - victims P3 then P1, with detection run again after each (4 → 2 → 0 deadlocked);
+    - victims T3 then T1, with detection run again after each (4 → 2 → 0 deadlocked);
     - the released units and the Available after each step;
     - every victim belonged to its round's deadlocked set;
-    - the final state, P0 and P2 surviving, and units conserved (6, 9, 11);
+    - the final state, T0 and T2 surviving, and units conserved (6, 9, 11);
     - recovering again does nothing; and a single process waiting for more than exists.
 - Memory (14): every case, error paths included, also runs under ASan/UBSan with leak detection
   (`make asan`).
@@ -1902,8 +1989,8 @@ Further cases:
 Run:
 
 ```bash
-make test        # everything; Module C ends with "Total: 71, passed: 71, failed: 0"
-make asan        # the same under ASan + UBSan: "Total: 69, ..." (no ulimit tests)
+make test        # everything; Module C ends with "Total: 81, passed: 81, failed: 0"
+make asan        # the same under ASan + UBSan: "Total: 79, ..." (no ulimit tests)
 make && make build/test_banker build/test_detect && \
     MINIOS=./minios TEST_BANKER=build/test_banker TEST_DETECT=build/test_detect \
     bash tests/run-deadlock-tests.sh
@@ -1919,7 +2006,7 @@ the suite run without the `ulimit` tests):
 | Victim chosen among **all** processes, not only the deadlocked set | `detect-tie`, `detect-fewest`, `detect-multi` and 11 unit checks |
 | Processes holding nothing not set to Finish = true | `detect-fewest`, `detect-multi`, `detect-zero` and 8 unit checks |
 | Units summed in an `int` | `detect-boundary` and 1 unit check |
-| Textbook single pass instead of rescanning from P0 | `detect-none`, `detect-tie`, the ring and 3 unit checks |
+| Textbook single pass instead of rescanning from T0 | `detect-none`, `detect-tie`, the ring and 3 unit checks |
 | Recovery stops after the first victim (no new detection) | 5 expected outputs, the ring and 7 unit checks |
 | Victim's units not given back to Available | 5 expected outputs, the ring and 12 unit checks |
 | Victim not marked terminated | 5 expected outputs, the ring and 3 unit checks |
@@ -2255,8 +2342,9 @@ The course guide does not fix these points. Each one is documented in the sectio
     B1 `sync race` (mutex and `--unsafe`), B2 `sync pc` (custom semaphore `csem_t`, bounded
     buffer), B3 `sync philo` (naive with watchdog, ordered, N−1 waiter), B4 `sync barber`
     (Sleeping Barber, our personal variant); `sync rw` and `sync smokers` print "not implemented".
-  - C1 (Banker's algorithm) is done, with a provisional input and output format.
-  - C2 (deadlock detection and recovery) is done, with a provisional input and output format.
+  - Module C is done and follows the specification (§3, §6): C1 `deadlock bank FILE` (Banker's
+    algorithm, reproduces the §6 check case) and C2 `deadlock detect FILE` (detection and
+    recovery). The file layout is our documented design.
   - The variant generator (§8) is done and reproduces the specification's check case byte for
     byte.
 - Module D and the capstone: not started.

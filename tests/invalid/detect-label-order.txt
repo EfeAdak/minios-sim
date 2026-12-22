@@ -1,0 +1,6 @@
+processes 2
+resources 1
+available 0
+allocation
+T0 1
+T2 1

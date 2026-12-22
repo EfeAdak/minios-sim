@@ -1,7 +1,12 @@
-# Deadlock detection: simple two-process deadlock. P0 holds R0 and waits
-# for R1, P1 holds R1 and waits for R0. Both hold 1 unit, so the tie goes
-# to the higher PID (P1). Provisional MiniOS-Sim format.
+# Deadlock detection: simple two-process deadlock. T0 holds R0 and waits
+# for R1, T1 holds R1 and waits for R0. Both hold 1 unit, so the tie goes
+# to the higher PID (T1).
+processes 2
 resources 2
 available 0 0
-process P0 allocation 1 0 request 0 1
-process P1 allocation 0 1 request 1 0
+allocation
+T0 1 0
+T1 0 1
+request
+T0 0 1
+T1 1 0

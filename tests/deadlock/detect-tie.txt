@@ -1,11 +1,19 @@
-# Deadlock detection: the textbook state of detect-none.txt, except that P2
-# now waits for one unit of R2. Only P0 can finish; P1 P2 P3 P4 are
-# deadlocked. P1 and P4 both hold the fewest units (2), so the higher PID,
-# P4, is the victim; one recovery step is enough. Provisional format.
+# Deadlock detection: the textbook state of detect-none.txt, except that T2
+# now waits for one unit of R2. Only T0 can finish; T1 T2 T3 T4 are
+# deadlocked. T1 and T4 both hold the fewest units (2), so the higher PID,
+# T4, is the victim; one recovery step is enough.
+processes 5
 resources 3
 available 0 0 0
-process P0 allocation 0 1 0 request 0 0 0
-process P1 allocation 2 0 0 request 2 0 2
-process P2 allocation 3 0 3 request 0 0 1
-process P3 allocation 2 1 1 request 1 0 0
-process P4 allocation 0 0 2 request 0 0 2
+allocation
+T0 0 1 0
+T1 2 0 0
+T2 3 0 3
+T3 2 1 1
+T4 0 0 2
+request
+T0 0 0 0
+T1 2 0 2
+T2 0 0 1
+T3 1 0 0
+T4 0 0 2

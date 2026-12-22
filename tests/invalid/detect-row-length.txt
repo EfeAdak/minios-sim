@@ -1,3 +1,5 @@
+processes 1
 resources 2
 available 1 1
-process P0 allocation 1 0 request 0
+allocation
+T0 1

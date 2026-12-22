@@ -1,6 +1,9 @@
-// `minios deadlock ...` command line and output (PROVISIONAL, see
-// deadlock.h). The algorithms live in banker.c and detect.c, the input
-// formats in bank_input.c and detect_input.c.
+// `minios deadlock bank FILE` and `minios deadlock detect FILE` (§6):
+// command line and output. Processes are named T0, T1, ... as in §6; the
+// four request results are printed with the words of §6 (GRANTED,
+// DENIED: exceeds need, WAIT: resources not available, DENIED: unsafe
+// state, see bank_outcome_name). The algorithms live in banker.c and
+// detect.c, the input formats in bank_input.c and detect_input.c.
 
 #include "deadlock.h"
 
@@ -9,11 +12,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+// "3 3 2": the values of one vector, separated by spaces.
 static void print_vector(const int *values, int m) {
-    putchar('[');
     for (int r = 0; r < m; ++r)
         printf(r ? " %d" : "%d", values[r]);
-    putchar(']');
 }
 
 static void print_state(const BankState *s) {
@@ -26,7 +28,7 @@ static void print_state(const BankState *s) {
     for (int p = 0; p < s->processes; ++p) {
         size_t row = (size_t)p * (size_t)m;
 
-        printf("  P%d: allocation ", p);
+        printf("  T%d: allocation ", p);
         print_vector(s->allocation + row, m);
         printf("  max ");
         print_vector(s->max + row, m);
@@ -36,8 +38,8 @@ static void print_state(const BankState *s) {
     }
 }
 
-// "Safety check: work [..] -> P1 [..] -> ... [-> stuck]" for a check that
-// started from `work0`.
+// "Safety check: work 3 3 2 -> T1 5 3 2 -> ... [-> stuck]" for a check
+// that started from `work0`.
 static void print_check(const char *indent, const int *work0, int m,
                         const int *sequence, int length, const int *trace,
                         int safe) {
@@ -45,7 +47,7 @@ static void print_check(const char *indent, const int *work0, int m,
     print_vector(work0, m);
 
     for (int k = 0; k < length; ++k) {
-        printf(" -> P%d ", sequence[k]);
+        printf(" -> T%d ", sequence[k]);
         print_vector(trace + (size_t)k * (size_t)m, m);
     }
 
@@ -63,7 +65,7 @@ static void print_unfinished(int n, const int *sequence, int length) {
             done = sequence[k] == p;
 
         if (!done) {
-            printf(first ? "P%d" : " P%d", p);
+            printf(first ? "T%d" : " T%d", p);
             first = 0;
         }
     }
@@ -71,7 +73,7 @@ static void print_unfinished(int n, const int *sequence, int length) {
 
 static void print_sequence(const int *sequence, int length) {
     for (int k = 0; k < length; ++k)
-        printf(k ? " P%d" : "P%d", sequence[k]);
+        printf(k ? " T%d" : "T%d", sequence[k]);
 }
 
 static int bank_command(const char *path) {
@@ -101,9 +103,11 @@ static int bank_command(const char *path) {
         goto done;
     }
 
-    printf("Banker's algorithm (provisional input format): %d process%s, "
-           "%d resource type%s\n", n, n == 1 ? "" : "es", m, m == 1 ? "" : "s");
-    printf("Initial state:\n");
+    printf("Banker's algorithm: %d process%s, %d resource type%s\n",
+           n, n == 1 ? "" : "es", m, m == 1 ? "" : "s");
+    printf("Total: ");
+    print_vector(in.total, m);
+    printf("\nInitial state:\n");
     print_state(s);
     print_check("", s->available, m, sequence, length, trace, safe);
 
@@ -124,10 +128,6 @@ static int bank_command(const char *path) {
         int p = req->process;
         BankOutcome outcome;
 
-        printf("Request %d (line %d): P%d requests ", i + 1, req->line, p);
-        print_vector(req->values, m);
-        putchar('\n');
-
         // Work of the tentative state = Available - Request (printed only
         // when the safety check ran).
         for (int r = 0; r < m; ++r)
@@ -142,44 +142,49 @@ static int bank_command(const char *path) {
             goto done;
         }
 
+        // "Request 1 (line 20): REQ T1 1 0 2 -> GRANTED", then the details.
+        printf("Request %d (line %d): REQ T%d ", i + 1, req->line, p);
+        print_vector(req->values, m);
+        printf(" -> %s\n", bank_outcome_name(outcome));
+
         ++counts[outcome];
         size_t row = (size_t)p * (size_t)m;
 
         switch (outcome) {
         case BANK_GRANTED:
             print_check("  ", work0, m, sequence, length, trace, 1);
-            printf("  GRANTED, safe sequence ");
+            printf("  Safe sequence ");
             print_sequence(sequence, length);
-            printf("\n  Available now: ");
+            printf("; Available now ");
             print_vector(s->available, m);
             putchar('\n');
             break;
         case BANK_EXCEEDS_NEED:
-            printf("  DENIED (exceeds need): request ");
+            printf("  Request ");
             print_vector(req->values, m);
-            printf(" > need ");
+            printf(" > Need ");
             print_vector(s->need + row, m);
-            putchar('\n');
+            printf("; state unchanged\n");
             break;
         case BANK_UNAVAILABLE:
-            printf("  DENIED (resources unavailable): request ");
+            printf("  Request ");
             print_vector(req->values, m);
-            printf(" > available ");
+            printf(" > Available ");
             print_vector(s->available, m);
-            putchar('\n');
+            printf("; state unchanged\n");
             break;
         case BANK_UNSAFE:
             print_check("  ", work0, m, sequence, length, trace, 0);
-            printf("  DENIED (unsafe): ");
+            printf("  ");
             print_unfinished(n, sequence, length);
-            printf(" cannot finish; state unchanged\n");
+            printf(" cannot finish; rolled back, state unchanged\n");
             break;
         }
     }
 
     printf("Final state:\n");
     print_state(s);
-    printf("Requests: %d (granted %d, exceeds need %d, unavailable %d, unsafe %d)\n",
+    printf("Requests: %d (granted %d, exceeds need %d, wait %d, unsafe %d)\n",
            in.request_count, counts[BANK_GRANTED], counts[BANK_EXCEEDS_NEED],
            counts[BANK_UNAVAILABLE], counts[BANK_UNSAFE]);
 
@@ -201,10 +206,8 @@ done:
 // ---- deadlock detect ----
 
 static void print_totals(const long long *totals, int m) {
-    putchar('[');
     for (int r = 0; r < m; ++r)
         printf(r ? " %lld" : "%lld", totals[r]);
-    putchar(']');
 }
 
 static void print_detect_state(const DetectState *s) {
@@ -216,13 +219,13 @@ static void print_detect_state(const DetectState *s) {
 
     for (int p = 0; p < s->processes; ++p) {
         if (s->terminated[p]) {
-            printf("  P%d: terminated\n", p);
+            printf("  T%d: terminated\n", p);
             continue;
         }
 
         size_t row = (size_t)p * (size_t)m;
 
-        printf("  P%d: allocation ", p);
+        printf("  T%d: allocation ", p);
         print_vector(s->allocation + row, m);
         printf("  request ");
         print_vector(s->request + row, m);
@@ -253,7 +256,7 @@ static void print_process_list(const DetectState *s, const char *label,
         if (match) {
             if (first)
                 fputs(label, stdout);
-            printf(" P%d", p);
+            printf(" T%d", p);
             first = 0;
         }
     }
@@ -271,7 +274,7 @@ static void on_detected(void *context, const DetectState *s, int round,
     print_vector(r->work0, m);
 
     for (int k = 0; k < r->length; ++k) {
-        printf(" -> P%d ", r->sequence[k]);
+        printf(" -> T%d ", r->sequence[k]);
         print_vector(r->work_trace + (size_t)k * (size_t)m, m);
     }
 
@@ -287,7 +290,7 @@ static void on_detected(void *context, const DetectState *s, int round,
     printf("  DEADLOCK:");
     for (int p = 0; p < s->processes; ++p) {
         if (r->deadlocked[p]) {
-            printf(" P%d", p);
+            printf(" T%d", p);
             printer->units[p] = detect_units_held(s, p);
         }
     }
@@ -306,23 +309,23 @@ static void on_terminated(void *context, const DetectState *s, int round,
 
     for (int p = 0; p < s->processes; ++p) {
         if (r->deadlocked[p]) {
-            printf(first ? " P%d %lld" : ", P%d %lld", p, printer->units[p]);
+            printf(first ? " T%d %lld" : ", T%d %lld", p, printer->units[p]);
             first = 0;
             ties += printer->units[p] == units;
         }
     }
 
-    printf(" -> victim P%d (fewest units", victim);
+    printf(" -> victim T%d (fewest units", victim);
 
     if (ties > 1) {
         printf("; tied:");
         for (int p = 0; p < s->processes; ++p)
             if (r->deadlocked[p] && printer->units[p] == units)
-                printf(" P%d", p);
+                printf(" T%d", p);
         printf("; highest PID wins");
     }
 
-    printf(")\n  P%d terminated: released ", victim);
+    printf(")\n  T%d terminated: released ", victim);
     print_vector(released, s->resources);
     printf(", Available now ");
     print_vector(s->available, s->resources);
@@ -351,7 +354,7 @@ static int detect_cli(const char *path) {
 
     detect_total_units(&s, initial);
 
-    printf("Deadlock detection (provisional input format): %d process%s, "
+    printf("Deadlock detection: %d process%s, "
            "%d resource type%s\n", n, n == 1 ? "" : "es", m, m == 1 ? "" : "s");
     printf("Initial state:\n");
     print_detect_state(&s);
@@ -383,7 +386,7 @@ static int detect_cli(const char *path) {
         printf("Result: deadlock resolved after %d recovery step%s, terminated:",
                count, count == 1 ? "" : "s");
         for (int k = 0; k < count; ++k)
-            printf(" P%d", victims[k]);
+            printf(" T%d", victims[k]);
         putchar('\n');
     }
 

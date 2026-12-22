@@ -1,0 +1,6 @@
+processes 3
+resources 1
+total 3
+max
+T0 1
+T1 1

@@ -1,0 +1,27 @@
+Banker's algorithm: 5 processes, 3 resource types
+Total: 10 5 7
+Initial state:
+  Available: 3 3 2
+  T0: allocation 0 1 0  max 7 5 3  need 7 4 3
+  T1: allocation 2 0 0  max 3 2 2  need 1 2 2
+  T2: allocation 3 0 2  max 9 0 2  need 6 0 0
+  T3: allocation 2 1 1  max 2 2 2  need 0 1 1
+  T4: allocation 0 0 2  max 4 3 3  need 4 3 1
+Safety check: work 3 3 2 -> T1 5 3 2 -> T3 7 4 3 -> T0 7 5 3 -> T2 10 5 5 -> T4 10 5 7
+Initial state: SAFE, safe sequence T1 T3 T0 T2 T4
+Request 1 (line 21): REQ T1 1 0 2 -> GRANTED
+  Safety check: work 2 3 0 -> T1 5 3 2 -> T3 7 4 3 -> T0 7 5 3 -> T2 10 5 5 -> T4 10 5 7
+  Safe sequence T1 T3 T0 T2 T4; Available now 2 3 0
+Request 2 (line 22): REQ T4 3 3 0 -> WAIT: resources not available
+  Request 3 3 0 > Available 2 3 0; state unchanged
+Request 3 (line 23): REQ T0 0 2 0 -> DENIED: unsafe state
+  Safety check: work 2 1 0 -> stuck
+  T0 T1 T2 T3 T4 cannot finish; rolled back, state unchanged
+Final state:
+  Available: 2 3 0
+  T0: allocation 0 1 0  max 7 5 3  need 7 4 3
+  T1: allocation 3 0 2  max 3 2 2  need 0 2 0
+  T2: allocation 3 0 2  max 9 0 2  need 6 0 0
+  T3: allocation 2 1 1  max 2 2 2  need 0 1 1
+  T4: allocation 0 0 2  max 4 3 3  need 4 3 1
+Requests: 3 (granted 1, exceeds need 0, wait 1, unsafe 1)

@@ -3,7 +3,7 @@
 // threads, no I/O, no knowledge of any file format or command line, so the
 // same code can be reused by the Integrated Kernel capstone.
 //
-// Conventions: processes are numbered 0 .. processes-1 (printed P0, P1, ...),
+// Conventions: processes are numbered 0 .. processes-1 (printed T0, T1, ...),
 // resource types 0 .. resources-1 (R0, R1, ...). Matrices are row-major
 // (one row per process). Every function returns 0 or an errno-style code
 // and never prints.
@@ -13,8 +13,8 @@
 
 #include <stddef.h>
 
-// Size limits (provisional; the course specification §6 may set others).
-// They keep every check fast: one safety check costs at most
+// Size limits (our choice; §6 sets none). They keep every check fast: one
+// safety check costs at most
 // processes^2 * resources steps.
 #define BANK_MAX_PROCESSES 100
 #define BANK_MAX_RESOURCES 20
@@ -88,6 +88,8 @@ int bank_request(BankState *s, int process, const int *request,
                  BankOutcome *outcome, int *sequence, int *length,
                  int *work_trace);
 
+// The result words of §6: "GRANTED", "DENIED: exceeds need",
+// "WAIT: resources not available", "DENIED: unsafe state".
 const char *bank_outcome_name(BankOutcome outcome);
 
 #endif

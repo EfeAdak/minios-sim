@@ -193,10 +193,11 @@ int bank_request(BankState *s, int process, const int *request,
 
 const char *bank_outcome_name(BankOutcome outcome) {
     switch (outcome) {
+    // The result words of the course specification (§6).
     case BANK_GRANTED:      return "GRANTED";
-    case BANK_EXCEEDS_NEED: return "DENIED (exceeds need)";
-    case BANK_UNAVAILABLE:  return "DENIED (resources unavailable)";
-    case BANK_UNSAFE:       return "DENIED (unsafe)";
+    case BANK_EXCEEDS_NEED: return "DENIED: exceeds need";
+    case BANK_UNAVAILABLE:  return "WAIT: resources not available";
+    case BANK_UNSAFE:       return "DENIED: unsafe state";
     }
 
     return "?";

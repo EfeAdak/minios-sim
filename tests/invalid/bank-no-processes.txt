@@ -1,3 +1,2 @@
-# no process lines
+# no 'processes' line
 resources 2
-available 1 1

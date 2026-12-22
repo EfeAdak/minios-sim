@@ -1,5 +1,5 @@
-# Independent checker for `minios deadlock detect` (Module C2, PROVISIONAL
-# output format). It reads the INPUT file itself, replays detection and
+# Independent checker for `minios deadlock detect FILE` (Module C2, §6
+# output). It reads the INPUT file itself, replays detection and
 # recovery with its own implementation of the rules, and compares every
 # line the program printed with the line it expects:
 #   - detection: Work = Available; processes that are terminated or hold
@@ -16,10 +16,17 @@
 function num(x) { return sprintf("%.0f", x) }
 
 function vec(a, base,    s, r) {
-    s = "["
+    s = ""
     for (r = 0; r < m; r++)
         s = s (r ? " " : "") num(a[base + r])
-    return s "]"
+    return s
+}
+
+# Keyword of the input format: case-insensitive, one trailing ':' allowed.
+function key(token, word) {
+    token = tolower(token)
+    sub(/:$/, "", token)
+    return token == word
 }
 
 function held(p,    r, u) {
@@ -35,7 +42,7 @@ function plist(label, kind,    p, s) {
     s = ""
     for (p = 0; p < n; p++)
         if ((kind == "term" && term[p]) || (kind == "none" && !term[p] && held(p) == 0))
-            s = s " P" p
+            s = s " T" p
     if (s != "")
         emit(label s)
 }
@@ -45,9 +52,9 @@ function state_block(title,    p) {
     emit("  Available: " vec(avail, 0))
     for (p = 0; p < n; p++) {
         if (term[p])
-            emit("  P" p ": terminated")
+            emit("  T" p ": terminated")
         else
-            emit("  P" p ": allocation " vec(alloc, p * m) "  request " vec(req, p * m))
+            emit("  T" p ": allocation " vec(alloc, p * m) "  request " vec(req, p * m))
     }
 }
 
@@ -59,18 +66,26 @@ function totals(t,    r, p) {
     }
 }
 
-# ---- first file: the input ----
+# ---- first file: the input (format: README "Input format") ----
 FNR == NR {
     sub(/#.*/, "")
-    if ($1 == "resources") m = $2
-    else if ($1 == "available") for (r = 0; r < m; r++) avail[r] = $(r + 2)
-    else if ($1 == "process") {
-        p = $2; sub(/^[Pp]/, "", p); p += 0
+    if (NF == 0) next
+    if (rows_left > 0) {                 # a row of the current matrix
+        first = (NF == m + 1) ? 2 : 1    # skip the optional T<i> label
+        p = n - rows_left
         for (r = 0; r < m; r++) {
-            alloc[p * m + r] = $(4 + r)
-            req[p * m + r] = $(5 + m + r)
+            if (block == "allocation") alloc[p * m + r] = $(first + r)
+            else req[p * m + r] = $(first + r)
         }
-        if (p + 1 > n) n = p + 1
+        rows_left--
+        next
+    }
+    if (key($1, "processes")) n = $2 + 0
+    else if (key($1, "resources")) m = $2 + 0
+    else if (key($1, "available")) for (r = 0; r < m; r++) avail[r] = $(r + 2)
+    else if (key($1, "allocation") || key($1, "request")) {
+        block = key($1, "allocation") ? "allocation" : "request"
+        rows_left = n
     }
     next
 }
@@ -79,7 +94,7 @@ FNR == NR {
 { got[++ngot] = $0 }
 
 END {
-    emit("Deadlock detection (provisional input format): " n " process" (n == 1 ? "" : "es") \
+    emit("Deadlock detection: " n " process" (n == 1 ? "" : "es") \
          ", " m " resource type" (m == 1 ? "" : "s"))
     state_block("Initial state:")
     totals(initial)
@@ -101,10 +116,10 @@ END {
             if (chosen < 0) break
             for (r = 0; r < m; r++) work[r] += alloc[chosen * m + r]
             finish[chosen] = 1
-            line = line " -> P" chosen " " vec(work, 0)
+            line = line " -> T" chosen " " vec(work, 0)
         }
         dead = ""
-        for (p = 0; p < n; p++) if (!finish[p]) dead = dead " P" p
+        for (p = 0; p < n; p++) if (!finish[p]) dead = dead " T" p
         emit(line (dead != "" ? " -> stuck" : ""))
         plist("  Holding nothing (cannot be deadlocked):", "none")
         plist("  Terminated (excluded):", "term")
@@ -116,13 +131,13 @@ END {
         for (p = 0; p < n; p++) {
             if (finish[p]) continue
             u = held(p)
-            line = line (line == "" ? " P" : ", P") p " " num(u)
+            line = line (line == "" ? " T" : ", T") p " " num(u)
             if (victim < 0 || u <= fewest) { victim = p; fewest = u }
         }
         tied = ""; ties = 0
         for (p = 0; p < n; p++)
-            if (!finish[p] && held(p) == fewest) { tied = tied " P" p; ties++ }
-        emit("Recovery " round ": units held:" line " -> victim P" victim " (fewest units" \
+            if (!finish[p] && held(p) == fewest) { tied = tied " T" p; ties++ }
+        emit("Recovery " round ": units held:" line " -> victim T" victim " (fewest units" \
              (ties > 1 ? "; tied:" tied "; highest PID wins" : "") ")")
 
         for (r = 0; r < m; r++) {
@@ -132,9 +147,9 @@ END {
             req[victim * m + r] = 0
         }
         term[victim] = 1
-        victims = victims " P" victim
+        victims = victims " T" victim
         steps++
-        emit("  P" victim " terminated: released " vec(released, 0) ", Available now " vec(avail, 0))
+        emit("  T" victim " terminated: released " vec(released, 0) ", Available now " vec(avail, 0))
     }
 
     state_block("Final state:")

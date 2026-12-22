@@ -1,0 +1,9 @@
+processes 2
+resources 1
+total 3
+max
+T0 2
+T1 2
+allocation
+T0 2
+T1 2

@@ -1,6 +1,7 @@
-// Parser for the PROVISIONAL Banker input format (see deadlock.h). Only
-// this file knows the format; it produces a finalized BankState. The line
-// reader is shared with the detection parser (input.c).
+// Parser for the Banker input file (format in deadlock.h). Only this file
+// knows the format; it produces a finalized BankState with
+// Available = Total - column sums of Allocation. The line reader is shared
+// with the detection parser (input.c).
 
 #include "deadlock.h"
 #include "input.h"
@@ -12,6 +13,48 @@
 #include <stdlib.h>
 #include <string.h>
 
+enum { BLOCK_NONE, BLOCK_MAX, BLOCK_ALLOCATION };
+
+// Appends one request (the "REQ" line in rd). Returns 0 or -1 (message set).
+static int add_request(Reader *rd, BankInput *input, int n, int m) {
+    if (rd->count != 2 + m)
+        return reader_fail(rd, "expected 'REQ T<i> <%d values>'", m);
+    if (input->request_count == BANK_MAX_REQUESTS)
+        return reader_fail(rd, "too many requests (limit %d)", BANK_MAX_REQUESTS);
+
+    int id;
+
+    if (reader_process(rd, rd->tokens[1], &id) != 0)
+        return -1;
+    if (id >= n)
+        return reader_fail(rd, "request for unknown process %s (T0..T%d)",
+                           rd->tokens[1], n - 1);
+
+    if (input->request_count % 16 == 0) {
+        BankRequest *bigger = realloc(input->requests,
+            (size_t)(input->request_count + 16) * sizeof *bigger);
+
+        if (bigger == NULL) {
+            snprintf(rd->error, rd->error_size, "out of memory");
+            return -1;
+        }
+        input->requests = bigger;
+    }
+
+    BankRequest *req = &input->requests[input->request_count];
+    req->values = malloc((size_t)m * sizeof *req->values);
+
+    if (req->values == NULL) {
+        snprintf(rd->error, rd->error_size, "out of memory");
+        return -1;
+    }
+
+    req->process = id;
+    req->line = rd->number;
+    ++input->request_count;
+    return reader_vector(rd, 2, m, req->values);
+}
+
 int bank_load(const char *path, BankInput *input, char *error,
               size_t error_size) {
     memset(input, 0, sizeof *input);
@@ -21,138 +64,93 @@ int bank_load(const char *path, BankInput *input, char *error,
     if (reader_open(&rd, path, "bank", error, error_size) != 0)
         return -1;
 
-    int m = 0, n = 0;
-    int available[BANK_MAX_RESOURCES];
-    long long totals[BANK_MAX_RESOURCES];
-    int alloc_rows[BANK_MAX_PROCESSES][BANK_MAX_RESOURCES];
+    int n = 0, m = 0;
+    int have_total = 0;
     int max_rows[BANK_MAX_PROCESSES][BANK_MAX_RESOURCES];
-    int have_available = 0;
+    int alloc_rows[BANK_MAX_PROCESSES][BANK_MAX_RESOURCES];
+    int alloc_line[BANK_MAX_PROCESSES];    // line of each allocation row
+    int have_max = 0, have_alloc = 0;   // 2 = complete (n rows read)
+    int block = BLOCK_NONE, rows = 0;
     int status = -1;
     int rc;
 
     while ((rc = reader_next(&rd)) == 1) {
-        const char *key = rd.tokens[0];
+        // Inside a matrix block, the next n lines are its rows.
+        if (block != BLOCK_NONE) {
+            int (*dest)[BANK_MAX_RESOURCES] = block == BLOCK_MAX ? max_rows : alloc_rows;
 
-        if (strcmp(key, "resources") == 0) {
-            if (m != 0) {
-                reader_fail(&rd, "'resources' given twice");
+            if (reader_row(&rd, rows, m, dest[rows]) != 0)
+                goto done;
+
+            if (block == BLOCK_ALLOCATION)
+                alloc_line[rows] = rd.number;
+
+            if (++rows == n) {
+                *(block == BLOCK_MAX ? &have_max : &have_alloc) = 2;
+                block = BLOCK_NONE;
+            }
+            continue;
+        }
+
+        if ((rc = reader_count(&rd, "processes", BANK_MAX_PROCESSES, &n)) != 0 ||
+            (rc = reader_count(&rd, "resources", BANK_MAX_RESOURCES, &m)) != 0) {
+            if (rc < 0)
+                goto done;
+            if (have_total || have_max || have_alloc) {
+                reader_fail(&rd, "'processes' and 'resources' must come first");
                 goto done;
             }
-            if (rd.count != 2 ||
-                util_parse_int(rd.tokens[1], 1, BANK_MAX_RESOURCES, &m) != 0) {
-                reader_fail(&rd, "expected 'resources <1..%d>'", BANK_MAX_RESOURCES);
+            continue;
+        }
+
+        if (reader_is(&rd, 0, "total")) {
+            if (n == 0 || m == 0) {
+                reader_fail(&rd, "'total' must follow 'processes' and 'resources'");
                 goto done;
             }
-
-        } else if (strcmp(key, "available") == 0) {
-            if (m == 0 || have_available) {
-                reader_fail(&rd, "'available' must follow 'resources' once");
+            if (have_total) {
+                reader_fail(&rd, "'total' given twice");
                 goto done;
             }
             if (rd.count != 1 + m) {
-                reader_fail(&rd, "expected %d available values", m);
+                reader_fail(&rd, "expected %d total values", m);
                 goto done;
             }
-            if (reader_vector(&rd, 1, m, available) != 0)
+            if (reader_vector(&rd, 1, m, input->total) != 0)
                 goto done;
+            have_total = 1;
 
-            for (int r = 0; r < m; ++r)
-                totals[r] = available[r];
-            have_available = 1;
+        } else if (reader_is(&rd, 0, "max") || reader_is(&rd, 0, "allocation")) {
+            int is_max = reader_is(&rd, 0, "max");
 
-        } else if (strcmp(key, "process") == 0) {
-            if (!have_available || input->request_count > 0) {
-                reader_fail(&rd, "'process' lines must follow 'available' and come before requests");
-                goto done;
-            }
-            if (rd.count != 2 + 2 * (1 + m) ||
-                strcmp(rd.tokens[2], "allocation") != 0 ||
-                strcmp(rd.tokens[3 + m], "max") != 0) {
-                reader_fail(&rd, "expected 'process <id> allocation <%d values> max <%d values>'", m, m);
+            if (!have_total) {
+                reader_fail(&rd, "the matrices must follow 'total'");
                 goto done;
             }
-
-            int id;
-            if (reader_process(&rd, rd.tokens[1], &id) != 0)
-                goto done;
-            if (id != n) {
-                reader_fail(&rd, "expected process P%d, found %s", n, rd.tokens[1]);
+            if (rd.count != 1) {
+                reader_fail(&rd, "expected '%s' alone; its %d rows follow on the next lines",
+                            is_max ? "max" : "allocation", n);
                 goto done;
             }
-            if (reader_vector(&rd, 3, m, alloc_rows[n]) != 0 ||
-                reader_vector(&rd, 4 + m, m, max_rows[n]) != 0)
-                goto done;
-
-            for (int r = 0; r < m; ++r) {
-                if (alloc_rows[n][r] > max_rows[n][r]) {
-                    reader_fail(&rd, "allocation exceeds max (P%d, R%d)", n, r);
-                    goto done;
-                }
-
-                totals[r] += alloc_rows[n][r];
-
-                if (totals[r] > INT_MAX) {
-                    reader_fail(&rd, "available + allocated units of R%d exceed %d", r, INT_MAX);
-                    goto done;
-                }
-            }
-
-            ++n;
-
-        } else if (strcmp(key, "request") == 0) {
-            if (n == 0) {
-                reader_fail(&rd, "'request' before any 'process' line");
-                goto done;
-            }
-            if (rd.count != 2 + m) {
-                reader_fail(&rd, "expected 'request <id> <%d values>'", m);
-                goto done;
-            }
-            if (input->request_count == BANK_MAX_REQUESTS) {
-                reader_fail(&rd, "too many requests (limit %d)", BANK_MAX_REQUESTS);
+            if (is_max ? have_max : have_alloc) {
+                reader_fail(&rd, "'%s' given twice", is_max ? "max" : "allocation");
                 goto done;
             }
 
-            int id;
-            if (reader_process(&rd, rd.tokens[1], &id) != 0)
-                goto done;
-            if (id >= n) {
-                reader_fail(&rd, "request for unknown process %s (P0..P%d)", rd.tokens[1], n - 1);
-                goto done;
-            }
+            block = is_max ? BLOCK_MAX : BLOCK_ALLOCATION;
+            *(is_max ? &have_max : &have_alloc) = 1;
+            rows = 0;
 
-            if (input->request_count % 16 == 0) {
-                BankRequest *bigger = realloc(input->requests,
-                    (size_t)(input->request_count + 16) * sizeof *bigger);
-                if (bigger == NULL) {
-                    snprintf(error, error_size, "out of memory");
-                    goto done;
-                }
-                input->requests = bigger;
-            }
-
-            BankRequest *req = &input->requests[input->request_count];
-            req->values = malloc((size_t)m * sizeof *req->values);
-
-            if (req->values == NULL) {
-                snprintf(error, error_size, "out of memory");
+        } else if (reader_is(&rd, 0, "req")) {
+            if (have_max != 2 || have_alloc != 2) {
+                reader_fail(&rd, "'REQ' lines must follow the max and allocation matrices");
                 goto done;
             }
-
-            req->process = id;
-            req->line = rd.number;
-            ++input->request_count;
-
-            if (reader_vector(&rd, 2, m, req->values) != 0)
+            if (add_request(&rd, input, n, m) != 0)
                 goto done;
 
         } else {
-            reader_fail(&rd, "unknown keyword '%s'", key);
-            goto done;
-        }
-
-        if (n > BANK_MAX_PROCESSES) {   // cannot happen: ids are bounded
-            reader_fail(&rd, "too many processes");
+            reader_fail(&rd, "unknown keyword '%s'", rd.tokens[0]);
             goto done;
         }
     }
@@ -160,12 +158,49 @@ int bank_load(const char *path, BankInput *input, char *error,
     if (rc < 0)
         goto done;
 
-    if (m == 0 || !have_available || n == 0) {
-        snprintf(error, error_size,
-                 "Invalid bank input: %s", m == 0 ? "missing 'resources' line"
-                 : !have_available ? "missing 'available' line"
-                 : "no 'process' lines");
+    if (block != BLOCK_NONE) {
+        snprintf(error, error_size, "Invalid bank input: the %s matrix has %d of %d rows",
+                 block == BLOCK_MAX ? "max" : "allocation", rows, n);
         goto done;
+    }
+
+    if (n == 0 || m == 0 || !have_total || !have_max || !have_alloc) {
+        snprintf(error, error_size, "Invalid bank input: missing '%s'",
+                 n == 0 ? "processes" : m == 0 ? "resources" : !have_total ? "total"
+                 : !have_max ? "max" : "allocation");
+        goto done;
+    }
+
+    // Allocation <= Max per cell, then Allocation per resource (column sum)
+    // <= Total, so that Available = Total - sum >= 0. A Max above Total is
+    // accepted: such a process can never finish, and the safety check
+    // reports the state as UNSAFE.
+    for (int p = 0; p < n; ++p) {
+        for (int r = 0; r < m; ++r) {
+            if (alloc_rows[p][r] > max_rows[p][r]) {
+                rd.number = alloc_line[p];
+                reader_fail(&rd, "allocation exceeds max (T%d, R%d)", p, r);
+                goto done;
+            }
+        }
+    }
+
+    int available[BANK_MAX_RESOURCES];
+
+    for (int r = 0; r < m; ++r) {
+        long long used = 0;
+
+        for (int p = 0; p < n; ++p)
+            used += alloc_rows[p][r];
+
+        if (used > input->total[r]) {
+            snprintf(error, error_size,
+                     "Invalid bank input: allocated units of R%d (%lld) exceed the total (%d)",
+                     r, used, input->total[r]);
+            goto done;
+        }
+
+        available[r] = input->total[r] - (int)used;
     }
 
     rc = bank_init(&input->state, n, m);
@@ -188,8 +223,8 @@ int bank_load(const char *path, BankInput *input, char *error,
     int bad_p, bad_r;
 
     if (bank_finalize(&input->state, &bad_p, &bad_r) != 0) {
-        // Already checked line by line; kept as a second line of defence.
-        snprintf(error, error_size, "Invalid bank input: inconsistent state (P%d, R%d)",
+        // Already checked above; kept as a second line of defence.
+        snprintf(error, error_size, "Invalid bank input: inconsistent state (T%d, R%d)",
                  bad_p, bad_r);
         goto done;
     }

@@ -1,0 +1,23 @@
+# The §6 check case again, written with the other spellings the input
+# format accepts: keywords in any case with an optional ':', rows with or
+# without a T<i> label, allocation before max, process ids t1 or 0.
+
+Processes: 5
+RESOURCES 3
+Total: 10 5 7
+Allocation:
+0 1 0
+2 0 0
+3 0 2
+2 1 1
+0 0 2
+
+MAX
+T0 7 5 3      # labelled rows are allowed as well
+t1 3 2 2
+T2 9 0 2
+T3 2 2 2
+T4 4 3 3
+req T1 1 0 2
+Req: t4 3 3 0
+REQ 0 0 2 0

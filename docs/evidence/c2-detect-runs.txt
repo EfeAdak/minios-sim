@@ -1,24 +1,21 @@
 C2 deadlock detection and recovery: recorded runs
 =================================================
-Date:      2026-12-13 18:16 +0300
-Commit:    26649f7 + uncommitted C2 changes
+Date:      2026-12-22 13:47 +0300
+Commit:    2505ff8 + uncommitted Module C compliance changes
 System:    Ubuntu 24.04.1 LTS, kernel 6.6.87.2-microsoft-standard-WSL2
 Compiler:  gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
 Build:     make (normal build)
 
-PROVISIONAL FORMAT. The course specification section 6 (input format, output
-format, worked check) is not available yet. The input and output layout below
-are our own interim choices; this is NOT the official worked example and it
-has NOT been checked against the instructor's example.
-
-Rules (course guide): detection uses Available, Allocation and Request;
-recovery ends the deadlocked process holding the FEWEST total units (ties:
-the HIGHER PID), releases its units, and runs detection again until no
-deadlock remains.
+Command and rules of the course specification §6: ./minios deadlock detect FILE;
+detection uses Available, Allocation and Request; recovery ends the deadlocked
+process holding the FEWEST total units (ties: the HIGHER PID), releases its units,
+and runs detection again until no deadlock remains, printing every step. The file
+layout and the report layout are our design (README "Module C: Input format").
 
 The results below were computed by hand and written to the expected files
-tests/expected/detect-*.txt before the program was first run; the
-explanations here restate those computations step by step.
+tests/expected/detect-*.txt before the program was first run (in the earlier,
+provisional format; the expected files were then converted to the §6 format
+without recomputing any value). The explanations restate those computations.
 
 1) One recovery step, tie on the fewest units (tests/deadlock/detect-tie.txt)
 -----------------------------------------------------------------------------
@@ -27,55 +24,76 @@ Hand computation
   R1 0+1+0+0+1+0 = 2, R2 0+0+0+3+1+2 = 6  ->  7 2 6.
 
   Process  Allocation  Request  Units held
-  P0       0 1 0       0 0 0    1
-  P1       2 0 0       2 0 2    2
-  P2       3 0 3       0 0 1    6
-  P3       2 1 1       1 0 0    4
-  P4       0 0 2       0 0 2    2
+  T0       0 1 0       0 0 0    1
+  T1       2 0 0       2 0 2    2
+  T2       3 0 3       0 0 1    6
+  T3       2 1 1       1 0 0    4
+  T4       0 0 2       0 0 2    2
   Available 0 0 0. Every process holds something, so Finish = false for all.
 
   Detection 1: Work = 0 0 0.
-    P0 Request 0 0 0 <= 0 0 0 -> finishes, Work = 0 0 0 + 0 1 0 = 0 1 0.
-    Rescan: P1 needs R0 2 > 0; P2 needs R2 1 > 0; P3 needs R0 1 > 0;
-    P4 needs R2 2 > 0. Nobody fits -> deadlocked set {P1, P2, P3, P4}.
-    (Available is still 0 0 0: P0's release is only hypothetical.)
-  Recovery 1: units held P1 2, P2 6, P3 4, P4 2. Fewest = 2, held by P1 and
-    P4 -> tie -> higher PID -> victim P4.
-    Real release of P4's 0 0 2: Available = 0 0 0 + 0 0 2 = 0 0 2.
-  Detection 2 (P4 excluded): Work = 0 0 2.
-    P0 0 0 0 fits -> Work 0 1 2. Rescan: P1 R0 2 > 0 no; P2 0 0 1 fits ->
-    Work 0 1 2 + 3 0 3 = 3 1 5. Rescan: P1 2 0 2 <= 3 1 5 -> Work 5 1 5.
-    Rescan: P3 1 0 0 fits -> Work 7 2 6. All finish -> NO DEADLOCK.
-  Result: one recovery step, P4 terminated; P1, P2, P3 are not terminated.
+    T0 Request 0 0 0 <= 0 0 0 -> finishes, Work = 0 0 0 + 0 1 0 = 0 1 0.
+    Rescan: T1 needs R0 2 > 0; T2 needs R2 1 > 0; T3 needs R0 1 > 0;
+    T4 needs R2 2 > 0. Nobody fits -> deadlocked set {T1, T2, T3, T4}.
+    (Available is still 0 0 0: T0's release is only hypothetical.)
+  Recovery 1: units held T1 2, T2 6, T3 4, T4 2. Fewest = 2, held by T1 and
+    T4 -> tie -> higher PID -> victim T4.
+    Real release of T4's 0 0 2: Available = 0 0 0 + 0 0 2 = 0 0 2.
+  Detection 2 (T4 excluded): Work = 0 0 2.
+    T0 0 0 0 fits -> Work 0 1 2. Rescan: T1 R0 2 > 0 no; T2 0 0 1 fits ->
+    Work 0 1 2 + 3 0 3 = 3 1 5. Rescan: T1 2 0 2 <= 3 1 5 -> Work 5 1 5.
+    Rescan: T3 1 0 0 fits -> Work 7 2 6. All finish -> NO DEADLOCK.
+  Result: one recovery step, T4 terminated; T1, T2, T3 are not terminated.
   Conservation: 0 0 2 + (0 1 0 + 2 0 0 + 3 0 3 + 2 1 1) = 7 2 6, unchanged.
+
+Input (tests/deadlock/detect-tie.txt)
+  # Deadlock detection: the textbook state of detect-none.txt, except that T2
+  # now waits for one unit of R2. Only T0 can finish; T1 T2 T3 T4 are
+  # deadlocked. T1 and T4 both hold the fewest units (2), so the higher PID,
+  # T4, is the victim; one recovery step is enough.
+  processes 5
+  resources 3
+  available 0 0 0
+  allocation
+  T0 0 1 0
+  T1 2 0 0
+  T2 3 0 3
+  T3 2 1 1
+  T4 0 0 2
+  request
+  T0 0 0 0
+  T1 2 0 2
+  T2 0 0 1
+  T3 1 0 0
+  T4 0 0 2
 
 Program run
 $ ./minios deadlock detect tests/deadlock/detect-tie.txt
-Deadlock detection (provisional input format): 5 processes, 3 resource types
+Deadlock detection: 5 processes, 3 resource types
 Initial state:
-  Available: [0 0 0]
-  P0: allocation [0 1 0]  request [0 0 0]
-  P1: allocation [2 0 0]  request [2 0 2]
-  P2: allocation [3 0 3]  request [0 0 1]
-  P3: allocation [2 1 1]  request [1 0 0]
-  P4: allocation [0 0 2]  request [0 0 2]
-  Total units (Available + Allocation): [7 2 6]
-Detection 1: work [0 0 0] -> P0 [0 1 0] -> stuck
-  DEADLOCK: P1 P2 P3 P4
-Recovery 1: units held: P1 2, P2 6, P3 4, P4 2 -> victim P4 (fewest units; tied: P1 P4; highest PID wins)
-  P4 terminated: released [0 0 2], Available now [0 0 2]
-Detection 2: work [0 0 2] -> P0 [0 1 2] -> P2 [3 1 5] -> P1 [5 1 5] -> P3 [7 2 6]
-  Terminated (excluded): P4
+  Available: 0 0 0
+  T0: allocation 0 1 0  request 0 0 0
+  T1: allocation 2 0 0  request 2 0 2
+  T2: allocation 3 0 3  request 0 0 1
+  T3: allocation 2 1 1  request 1 0 0
+  T4: allocation 0 0 2  request 0 0 2
+  Total units (Available + Allocation): 7 2 6
+Detection 1: work 0 0 0 -> T0 0 1 0 -> stuck
+  DEADLOCK: T1 T2 T3 T4
+Recovery 1: units held: T1 2, T2 6, T3 4, T4 2 -> victim T4 (fewest units; tied: T1 T4; highest PID wins)
+  T4 terminated: released 0 0 2, Available now 0 0 2
+Detection 2: work 0 0 2 -> T0 0 1 2 -> T2 3 1 5 -> T1 5 1 5 -> T3 7 2 6
+  Terminated (excluded): T4
   NO DEADLOCK
 Final state:
-  Available: [0 0 2]
-  P0: allocation [0 1 0]  request [0 0 0]
-  P1: allocation [2 0 0]  request [2 0 2]
-  P2: allocation [3 0 3]  request [0 0 1]
-  P3: allocation [2 1 1]  request [1 0 0]
-  P4: terminated
-  Total units (Available + Allocation): [7 2 6], unchanged
-Result: deadlock resolved after 1 recovery step, terminated: P4
+  Available: 0 0 2
+  T0: allocation 0 1 0  request 0 0 0
+  T1: allocation 2 0 0  request 2 0 2
+  T2: allocation 3 0 3  request 0 0 1
+  T3: allocation 2 1 1  request 1 0 0
+  T4: terminated
+  Total units (Available + Allocation): 7 2 6, unchanged
+Result: deadlock resolved after 1 recovery step, terminated: T4
 (exit status 0)
 
 $ ./minios deadlock detect tests/deadlock/detect-tie.txt | diff tests/expected/detect-tie.txt -
@@ -87,64 +105,86 @@ $ ./minios deadlock detect tests/deadlock/detect-tie.txt > out.txt; awk -f tests
 -----------------------------------------------------------
 Hand computation
   Process  Allocation  Request  Units held
-  P0       1 0 0       0 1 0    1
-  P1       0 1 0       1 0 0    1
-  P2       0 0 2       0 0 1    2
-  P3       0 0 1       0 0 1    1
-  P4       0 0 0       1 1 1    0  (holds nothing: Finish = true at start,
+  T0       1 0 0       0 1 0    1
+  T1       0 1 0       1 0 0    1
+  T2       0 0 2       0 0 1    2
+  T3       0 0 1       0 0 1    1
+  T4       0 0 0       1 1 1    0  (holds nothing: Finish = true at start,
                                       never deadlocked, never a victim)
   Available 0 0 0; units in total 1 1 3.
 
-  Detection 1: Work 0 0 0. P0 needs R1, P1 needs R0, P2 and P3 need R2:
-    nobody fits -> deadlocked {P0, P1, P2, P3}.
-  Recovery 1: units P0 1, P1 1, P2 2, P3 1 -> fewest 1, tie P0/P1/P3 ->
-    highest PID -> victim P3. Release 0 0 1 -> Available 0 0 1.
-  Detection 2: Work 0 0 1. P0 no, P1 no, P2 Request 0 0 1 fits ->
-    Work 0 0 1 + 0 0 2 = 0 0 3. Rescan: P0 (R1) and P1 (R0) still do not
-    fit -> deadlocked {P0, P1}. The first step was not enough.
-  Recovery 2: units P0 1, P1 1 -> tie -> victim P1. Release 0 1 0 ->
+  Detection 1: Work 0 0 0. T0 needs R1, T1 needs R0, T2 and T3 need R2:
+    nobody fits -> deadlocked {T0, T1, T2, T3}.
+  Recovery 1: units T0 1, T1 1, T2 2, T3 1 -> fewest 1, tie T0/T1/T3 ->
+    highest PID -> victim T3. Release 0 0 1 -> Available 0 0 1.
+  Detection 2: Work 0 0 1. T0 no, T1 no, T2 Request 0 0 1 fits ->
+    Work 0 0 1 + 0 0 2 = 0 0 3. Rescan: T0 (R1) and T1 (R0) still do not
+    fit -> deadlocked {T0, T1}. The first step was not enough.
+  Recovery 2: units T0 1, T1 1 -> tie -> victim T1. Release 0 1 0 ->
     Available 0 0 1 + 0 1 0 = 0 1 1.
-  Detection 3: Work 0 1 1. P0 0 1 0 fits -> Work 1 1 1. Rescan: P2 0 0 1
+  Detection 3: Work 0 1 1. T0 0 1 0 fits -> Work 1 1 1. Rescan: T2 0 0 1
     fits -> Work 1 1 3. NO DEADLOCK.
-  Result: two steps, terminated P3 then P1. P0 and P2 survive (P2 was in the
-  first deadlocked set, but ending it was not needed), P4 is never chosen.
+  Result: two steps, terminated T3 then T1. T0 and T2 survive (T2 was in the
+  first deadlocked set, but ending it was not needed), T4 is never chosen.
   Conservation: 0 1 1 + 1 0 0 + 0 0 2 = 1 1 3, unchanged.
+
+Input (tests/deadlock/detect-multi.txt)
+  # Deadlock detection: two recovery steps. T0/T1 wait for each other's
+  # unit; T2 and T3 both wait for R2, which they hold. T4 holds nothing.
+  # Step 1 ends T3 (1 unit; tie with T0 and T1, highest PID), which lets T2
+  # finish, but T0/T1 stay deadlocked. Step 2 ends T1 (tie with T0). T0 and
+  # T2 survive.
+  processes 5
+  resources 3
+  available 0 0 0
+  allocation
+  T0 1 0 0
+  T1 0 1 0
+  T2 0 0 2
+  T3 0 0 1
+  T4 0 0 0
+  request
+  T0 0 1 0
+  T1 1 0 0
+  T2 0 0 1
+  T3 0 0 1
+  T4 1 1 1
 
 Program run
 $ ./minios deadlock detect tests/deadlock/detect-multi.txt
-Deadlock detection (provisional input format): 5 processes, 3 resource types
+Deadlock detection: 5 processes, 3 resource types
 Initial state:
-  Available: [0 0 0]
-  P0: allocation [1 0 0]  request [0 1 0]
-  P1: allocation [0 1 0]  request [1 0 0]
-  P2: allocation [0 0 2]  request [0 0 1]
-  P3: allocation [0 0 1]  request [0 0 1]
-  P4: allocation [0 0 0]  request [1 1 1]
-  Total units (Available + Allocation): [1 1 3]
-Detection 1: work [0 0 0] -> stuck
-  Holding nothing (cannot be deadlocked): P4
-  DEADLOCK: P0 P1 P2 P3
-Recovery 1: units held: P0 1, P1 1, P2 2, P3 1 -> victim P3 (fewest units; tied: P0 P1 P3; highest PID wins)
-  P3 terminated: released [0 0 1], Available now [0 0 1]
-Detection 2: work [0 0 1] -> P2 [0 0 3] -> stuck
-  Holding nothing (cannot be deadlocked): P4
-  Terminated (excluded): P3
-  DEADLOCK: P0 P1
-Recovery 2: units held: P0 1, P1 1 -> victim P1 (fewest units; tied: P0 P1; highest PID wins)
-  P1 terminated: released [0 1 0], Available now [0 1 1]
-Detection 3: work [0 1 1] -> P0 [1 1 1] -> P2 [1 1 3]
-  Holding nothing (cannot be deadlocked): P4
-  Terminated (excluded): P1 P3
+  Available: 0 0 0
+  T0: allocation 1 0 0  request 0 1 0
+  T1: allocation 0 1 0  request 1 0 0
+  T2: allocation 0 0 2  request 0 0 1
+  T3: allocation 0 0 1  request 0 0 1
+  T4: allocation 0 0 0  request 1 1 1
+  Total units (Available + Allocation): 1 1 3
+Detection 1: work 0 0 0 -> stuck
+  Holding nothing (cannot be deadlocked): T4
+  DEADLOCK: T0 T1 T2 T3
+Recovery 1: units held: T0 1, T1 1, T2 2, T3 1 -> victim T3 (fewest units; tied: T0 T1 T3; highest PID wins)
+  T3 terminated: released 0 0 1, Available now 0 0 1
+Detection 2: work 0 0 1 -> T2 0 0 3 -> stuck
+  Holding nothing (cannot be deadlocked): T4
+  Terminated (excluded): T3
+  DEADLOCK: T0 T1
+Recovery 2: units held: T0 1, T1 1 -> victim T1 (fewest units; tied: T0 T1; highest PID wins)
+  T1 terminated: released 0 1 0, Available now 0 1 1
+Detection 3: work 0 1 1 -> T0 1 1 1 -> T2 1 1 3
+  Holding nothing (cannot be deadlocked): T4
+  Terminated (excluded): T1 T3
   NO DEADLOCK
 Final state:
-  Available: [0 1 1]
-  P0: allocation [1 0 0]  request [0 1 0]
-  P1: terminated
-  P2: allocation [0 0 2]  request [0 0 1]
-  P3: terminated
-  P4: allocation [0 0 0]  request [1 1 1]
-  Total units (Available + Allocation): [1 1 3], unchanged
-Result: deadlock resolved after 2 recovery steps, terminated: P3 P1
+  Available: 0 1 1
+  T0: allocation 1 0 0  request 0 1 0
+  T1: terminated
+  T2: allocation 0 0 2  request 0 0 1
+  T3: terminated
+  T4: allocation 0 0 0  request 1 1 1
+  Total units (Available + Allocation): 1 1 3, unchanged
+Result: deadlock resolved after 2 recovery steps, terminated: T3 T1
 (exit status 0)
 
 $ ./minios deadlock detect tests/deadlock/detect-multi.txt | diff tests/expected/detect-multi.txt -
@@ -155,31 +195,50 @@ $ ./minios deadlock detect tests/deadlock/detect-multi.txt > out.txt; awk -f tes
 3) No deadlock (tests/deadlock/detect-none.txt)
 -----------------------------------------------
 Hand computation
-  The textbook state of 1), with P2's Request 0 0 0. Work 0 0 0 -> P0 0 1 0
-  -> P2 3 1 3 -> P1 5 1 3 -> P3 7 2 4 -> P4 7 2 6. Every process finishes:
+  The textbook state of 1), with T2's Request 0 0 0. Work 0 0 0 -> T0 0 1 0
+  -> T2 3 1 3 -> T1 5 1 3 -> T3 7 2 4 -> T4 7 2 6. Every process finishes:
   NO DEADLOCK, no recovery, the state is unchanged.
+
+Input (tests/deadlock/detect-none.txt)
+  # Deadlock detection: classic textbook state (5 processes, 3 resource types,
+  # 7 2 6 units in total) with no deadlock.
+  processes 5
+  resources 3
+  available 0 0 0
+  allocation
+  T0 0 1 0
+  T1 2 0 0
+  T2 3 0 3
+  T3 2 1 1
+  T4 0 0 2
+  request
+  T0 0 0 0
+  T1 2 0 2
+  T2 0 0 0
+  T3 1 0 0
+  T4 0 0 2
 
 Program run
 $ ./minios deadlock detect tests/deadlock/detect-none.txt
-Deadlock detection (provisional input format): 5 processes, 3 resource types
+Deadlock detection: 5 processes, 3 resource types
 Initial state:
-  Available: [0 0 0]
-  P0: allocation [0 1 0]  request [0 0 0]
-  P1: allocation [2 0 0]  request [2 0 2]
-  P2: allocation [3 0 3]  request [0 0 0]
-  P3: allocation [2 1 1]  request [1 0 0]
-  P4: allocation [0 0 2]  request [0 0 2]
-  Total units (Available + Allocation): [7 2 6]
-Detection 1: work [0 0 0] -> P0 [0 1 0] -> P2 [3 1 3] -> P1 [5 1 3] -> P3 [7 2 4] -> P4 [7 2 6]
+  Available: 0 0 0
+  T0: allocation 0 1 0  request 0 0 0
+  T1: allocation 2 0 0  request 2 0 2
+  T2: allocation 3 0 3  request 0 0 0
+  T3: allocation 2 1 1  request 1 0 0
+  T4: allocation 0 0 2  request 0 0 2
+  Total units (Available + Allocation): 7 2 6
+Detection 1: work 0 0 0 -> T0 0 1 0 -> T2 3 1 3 -> T1 5 1 3 -> T3 7 2 4 -> T4 7 2 6
   NO DEADLOCK
 Final state:
-  Available: [0 0 0]
-  P0: allocation [0 1 0]  request [0 0 0]
-  P1: allocation [2 0 0]  request [2 0 2]
-  P2: allocation [3 0 3]  request [0 0 0]
-  P3: allocation [2 1 1]  request [1 0 0]
-  P4: allocation [0 0 2]  request [0 0 2]
-  Total units (Available + Allocation): [7 2 6], unchanged
+  Available: 0 0 0
+  T0: allocation 0 1 0  request 0 0 0
+  T1: allocation 2 0 0  request 2 0 2
+  T2: allocation 3 0 3  request 0 0 0
+  T3: allocation 2 1 1  request 1 0 0
+  T4: allocation 0 0 2  request 0 0 2
+  Total units (Available + Allocation): 7 2 6, unchanged
 Result: NO DEADLOCK, no process terminated
 (exit status 0)
 

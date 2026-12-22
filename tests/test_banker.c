@@ -519,8 +519,10 @@ static void test_boundaries(void) {
     bank_free(&s);
 
     check(strcmp(bank_outcome_name(BANK_GRANTED), "GRANTED") == 0 &&
-              strcmp(bank_outcome_name(BANK_UNSAFE), "DENIED (unsafe)") == 0,
-          "outcome names");
+              strcmp(bank_outcome_name(BANK_EXCEEDS_NEED), "DENIED: exceeds need") == 0 &&
+              strcmp(bank_outcome_name(BANK_UNAVAILABLE), "WAIT: resources not available") == 0 &&
+              strcmp(bank_outcome_name(BANK_UNSAFE), "DENIED: unsafe state") == 0,
+          "outcome names are the words of §6");
 }
 
 int main(void) {

@@ -1,12 +1,20 @@
-# Deadlock detection: two recovery steps. P0/P1 wait for each other's
-# unit; P2 and P3 both wait for R2, which they hold. P4 holds nothing.
-# Step 1 ends P3 (1 unit; tie with P0 and P1, highest PID), which lets P2
-# finish, but P0/P1 stay deadlocked. Step 2 ends P1 (tie with P0). P0 and
-# P2 survive. Provisional MiniOS-Sim format.
+# Deadlock detection: two recovery steps. T0/T1 wait for each other's
+# unit; T2 and T3 both wait for R2, which they hold. T4 holds nothing.
+# Step 1 ends T3 (1 unit; tie with T0 and T1, highest PID), which lets T2
+# finish, but T0/T1 stay deadlocked. Step 2 ends T1 (tie with T0). T0 and
+# T2 survive.
+processes 5
 resources 3
 available 0 0 0
-process P0 allocation 1 0 0 request 0 1 0
-process P1 allocation 0 1 0 request 1 0 0
-process P2 allocation 0 0 2 request 0 0 1
-process P3 allocation 0 0 1 request 0 0 1
-process P4 allocation 0 0 0 request 1 1 1
+allocation
+T0 1 0 0
+T1 0 1 0
+T2 0 0 2
+T3 0 0 1
+T4 0 0 0
+request
+T0 0 1 0
+T1 1 0 0
+T2 0 0 1
+T3 0 0 1
+T4 1 1 1
