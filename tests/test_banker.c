@@ -388,6 +388,116 @@ static void test_rollback_regression(void) {
     bank_free(&s);
 }
 
+// Same process after a denial (instructor feedback, Issue #5). A request
+// is denied as unsafe after its tentative allocation; then the SAME process
+// makes a smaller, valid request, which must be granted on the restored
+// state with the hand-computed safe sequence and new Available. The same
+// state is tests/deadlock/bank-same-process.txt (README "Same process after
+// a denial").
+//
+//        Allocation  Max     Need (= Max - Allocation)
+//   P0   1 0 0       3 1 2   2 1 2
+//   P1   1 1 0       4 2 1   3 1 1
+//   P2   0 1 1       0 2 2   0 1 1
+//   P3   1 0 1       2 1 1   1 1 0
+//   Available 2 1 1; units per resource (Available + Allocation) 5 3 3.
+//   Initial check: Work 2 1 1 -> P2 2 2 2 -> P0 3 2 2 -> P1 4 3 2 -> P3 5 3 3.
+static const int sp_available[] = { 2, 1, 1 };
+static const int sp_allocation[] = {
+    1, 0, 0,   1, 1, 0,   0, 1, 1,   1, 0, 1
+};
+static const int sp_max[] = {
+    3, 1, 2,   4, 2, 1,   0, 2, 2,   2, 1, 1
+};
+static const int sp_need[] = {
+    2, 1, 2,   3, 1, 1,   0, 1, 1,   1, 1, 0
+};
+static const int sp_total[] = { 5, 3, 3 };
+
+// After the grant P1 1 0 0: Available 1 1 1, Allocation(P1) 2 1 0,
+// Need(P1) 2 1 1; every other row as before.
+static const int sp_granted_available[] = { 1, 1, 1 };
+static const int sp_granted_allocation[] = {
+    1, 0, 0,   2, 1, 0,   0, 1, 1,   1, 0, 1
+};
+static const int sp_granted_need[] = {
+    2, 1, 2,   2, 1, 1,   0, 1, 1,   1, 1, 0
+};
+
+// Available, Allocation, Need and Max equal the expected values, and
+// Available + Allocation is `total` for every resource.
+static int sp_state_is(const BankState *s, const int *available,
+                       const int *allocation, const int *need) {
+    int cells = s->processes * s->resources;
+    int ok = equal_ints("Available", s->available, available, s->resources);
+
+    ok &= equal_ints("Allocation", s->allocation, allocation, cells);
+    ok &= equal_ints("Need", s->need, need, cells);
+    ok &= equal_ints("Max", s->max, sp_max, cells);
+
+    for (int r = 0; r < s->resources; ++r) {
+        int total = s->available[r];
+
+        for (int p = 0; p < s->processes; ++p)
+            total += BANK_AT(s, allocation, p, r);
+
+        if (total != sp_total[r]) {
+            printf("      units of R%d: got %d, want %d\n", r, total, sp_total[r]);
+            ok = 0;
+        }
+    }
+
+    return ok;
+}
+
+static void test_same_process_after_denial(void) {
+    BankState s;
+    BankOutcome out;
+    int safe, seq[8], length, trace[24];
+
+    check(make(&s, 4, 3, sp_available, sp_allocation, sp_max) == 0 &&
+              sp_state_is(&s, sp_available, sp_allocation, sp_need),
+          "same process: initial state = hand-computed Available 2 1 1, Allocation, Need");
+
+    const int initial_seq[] = { 2, 0, 1, 3 };
+    const int initial_work[] = { 2, 2, 2,   3, 2, 2,   4, 3, 2,   5, 3, 3 };
+    bank_safety(&s, &safe, seq, &length, trace);
+    check(safe && seq_is(seq, length, initial_seq, 4) &&
+              memcmp(trace, initial_work, sizeof initial_work) == 0,
+          "same process: initial state SAFE, P2 P0 P1 P3");
+
+    // 1. P1 2 0 0: <= Need 3 1 1, <= Available 2 1 1, so it is allocated
+    // tentatively: Available 0 1 1, Allocation(P1) 3 1 0, Need(P1) 1 1 1.
+    // Work 0 1 1 fits only P2 (need 0 1 1) -> 0 2 2; P0, P1 and P3 all
+    // need R0, which stays 0. From the original Available the Work after
+    // P2 would be 2 2 2, so 0 2 2 proves the check ran on the tentative state.
+    int denied_req[] = { 2, 0, 0 };
+    const int denied_seq[] = { 2 };
+    const int denied_work[] = { 0, 2, 2 };
+    int rc = bank_request(&s, 1, denied_req, &out, seq, &length, trace);
+    check(rc == 0 && out == BANK_UNSAFE && seq_is(seq, length, denied_seq, 1) &&
+              memcmp(trace, denied_work, sizeof denied_work) == 0,
+          "same process: P1 2 0 0 (Work 0 1 1 -> P2 0 2 2 -> stuck): DENIED (unsafe)");
+    check(sp_state_is(&s, sp_available, sp_allocation, sp_need),
+          "same process: after the denial Available 2 1 1, Allocation and Need equal the initial values");
+
+    // 2. The same process, P1 1 0 0: <= Need 3 1 1, <= Available 2 1 1.
+    // Tentative Available 1 1 1, Allocation(P1) 2 1 0, Need(P1) 2 1 1.
+    // Work 1 1 1 -> P2 1 2 2 -> P3 2 2 3 -> P0 3 2 3 -> P1 5 3 3: SAFE.
+    // Without the rollback Available R0 would be 0 and this request would
+    // be denied as unavailable.
+    int grant_req[] = { 1, 0, 0 };
+    const int grant_seq[] = { 2, 3, 0, 1 };
+    const int grant_work[] = { 1, 2, 2,   2, 2, 3,   3, 2, 3,   5, 3, 3 };
+    rc = bank_request(&s, 1, grant_req, &out, seq, &length, trace);
+    check(rc == 0 && out == BANK_GRANTED && seq_is(seq, length, grant_seq, 4) &&
+              memcmp(trace, grant_work, sizeof grant_work) == 0,
+          "same process: P1 1 0 0 after its denial: GRANTED, safe sequence P2 P3 P0 P1, Work as computed by hand");
+    check(sp_state_is(&s, sp_granted_available, sp_granted_allocation, sp_granted_need),
+          "same process: after the grant Available 1 1 1, Allocation(P1) 2 1 0, Need(P1) 2 1 1, other rows unchanged");
+    bank_free(&s);
+}
+
 static void test_boundaries(void) {
     BankState s;
     BankOutcome out;
@@ -418,6 +528,7 @@ int main(void) {
     test_safety();
     test_requests();
     test_rollback_regression();
+    test_same_process_after_denial();
     test_boundaries();
 
     printf("Total: %d, passed: %d, failed: %d\n", pass + fail, pass, fail);

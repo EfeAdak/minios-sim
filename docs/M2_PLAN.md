@@ -41,7 +41,8 @@ and commit. None of them has been started.
    `detect_input.c` and `cli.c` should need to change, not `banker.c` or `detect.c`. Then:
    - reproduce the §6 worked check byte for byte;
    - make the personal Banker request prediction by hand before running the program;
-   - update the expected files, keeping the Issue #4 rollback regression and the C2 tests;
+   - update the expected files, keeping the Issue #4 rollback regression, the Issue #5
+     same-process test and the C2 tests;
    - settle the C entries under [Open questions](#open-questions).
 3. **Module A compliance.** Compare the M1 scheduler (`sched`) with the current specification,
    and fix any difference in commands, input format, output or metrics. This is the one stage
@@ -334,6 +335,9 @@ The rule: add only what every M2 module needs *regardless of how the specificati
 - **Rollback regression (Issue #4):** after every kind of denial, Available, the whole Allocation
   matrix and Need are compared with hand-computed values, both in the unit test and from the CLI
   output.
+- **Same process after a denial (Issue #5):** after an unsafe denial, the same process makes a
+  smaller valid request; the grant, its safe sequence, the new Available and the final state are
+  checked against hand-computed values (unit test, `bank-same-process.txt` and two CLI tests).
 
 ### C2 design summary
 

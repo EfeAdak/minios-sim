@@ -1341,7 +1341,7 @@ make tsan-race   # controlled experiment: the unsafe counter's data race (plus c
   - `tests/run-sync-tests.sh` (Module B, 117 tests, see [Module B1 tests](#module-b1-tests),
     [Module B2 tests](#module-b2-tests), [Module B3 tests](#module-b3-tests) and
     [Module B4 tests](#module-b4-tests));
-  - `tests/run-deadlock-tests.sh` (Module C, 68 tests including the Banker and detection unit
+  - `tests/run-deadlock-tests.sh` (Module C, 71 tests including the Banker and detection unit
     tests, see [Module C1 tests](#module-c1-tests) and [Module C2 tests](#module-c2-tests));
   - `tests/run-variant-tests.sh` (variant generator, 55 tests including its unit test, see
     [Variant generator tests](#variant-generator-tests));
@@ -1363,7 +1363,7 @@ make tsan-race   # controlled experiment: the unsafe counter's data race (plus c
 - `make asan` runs the same tests except the `ulimit -v` ones: AddressSanitizer reserves a huge amount
   of virtual memory and cannot start under `ulimit -v`. It also skips the B1/B2 time-limit tests,
   which need the separate 200 ms build. So `make asan` reports 98 (Module A), 107 (Module B),
-  66 (Module C), 55 (variant generator), 23 and 23 tests.
+  69 (Module C), 55 (variant generator), 23 and 23 tests.
 - `make tsan` covers the threaded code only. Module C and the variant generator create no
   threads, so they are checked by `make test` and `make asan`.
 - `make asan` builds separate binaries under `build/` (`build/minios-asan`, `build/test_parser-asan`).
@@ -1595,6 +1595,7 @@ the program.
 | `bank-unsafe.txt` | An unsafe initial state; zero and non-zero requests denied as unsafe; unavailable |
 | `bank-boundary.txt` | `INT_MAX` values: totals of exactly `INT_MAX`, Work reaching `INT_MAX`, a request of `INT_MAX` units |
 | `bank-rollback.txt` | Rollback regression: unsafe after a tentative allocation, exceeds need, unavailable, then a grant that needs the restored state (see below) |
+| `bank-same-process.txt` | Same process after a denial: P1 is denied as unsafe, then a smaller valid request of P1 is granted on the restored state (see [Same process after a denial](#same-process-after-a-denial-issue-5)) |
 
 Further cases:
 - **Invalid input files (16 in `tests/invalid/bank-*.txt`):**
@@ -1612,7 +1613,9 @@ Further cases:
   - the largest state, 100 processes × 20 resources with 100 zero requests (must succeed);
   - a 16 MB line under `ulimit -v 8000` (normal build only), which must give `out of memory`.
 - **Rollback regression (5 `(rollback)` tests besides `bank-rollback.txt` above)**, see [Rollback regression](#rollback-regression-issue-4).
-- **Unit test `tests/test_banker.c` (32 checks)**, which calls the algorithm directly without the
+- **Same process after a denial (2 `(same process)` tests besides `bank-same-process.txt`
+  above)**, see [Same process after a denial](#same-process-after-a-denial-issue-5).
+- **Unit test `tests/test_banker.c` (38 checks)**, which calls the algorithm directly without the
   parser:
   - size limits (including `INT_MAX × INT_MAX`); Need computation;
   - Allocation > Max, a negative value and the `INT_MAX` total overflow;
@@ -1623,6 +1626,7 @@ Further cases:
     accumulated grants;
   - zero requests on safe and unsafe states; invalid process numbers and negative requests;
   - the rollback regression (8 checks, below);
+  - a valid request of the same process after its unsafe denial (6 checks, below);
   - `INT_MAX` boundaries.
 
 #### Rollback regression (Issue #4)
@@ -1692,12 +1696,14 @@ make && make build/test_banker && MINIOS=./minios TEST_BANKER=build/test_banker 
 ```
 
 Expected result: every `(bank)`, `(rollback)` and unit line prints `PASS`, and the suite ends
-with `Total: 68, passed: 68, failed: 0` (66 under `make asan`, which skips the `ulimit -v` tests).
-The suite included 37 tests when this regression was added; the C2 tests came later.
+with `Total: 71, passed: 71, failed: 0` (69 under `make asan`, which skips the `ulimit -v` tests).
+The suite included 37 tests when this regression was added; the C2 tests and the Issue #5 tests
+came later.
 If a denial changes the state, the failing test prints the difference, for example
 `Final Need: got [...], want [...]`.
 
-Checking that the tests catch real bugs:
+Checking that the tests catch real bugs (counts measured when this regression was added, before
+the Issue #5 tests; for those, see the next section):
 
 | Injected bug | Detected by |
 |--------------|-------------|
@@ -1707,6 +1713,79 @@ Checking that the tests catch real bugs:
 | Rollback restores Available and Allocation but not Need | `bank-classic`, `bank-unsafe`, `bank-rollback`, 3 rollback CLI tests and 7 unit checks (5 rollback) fail |
 | Tentative allocation made before the need/available checks (not undone on those denials) | every deadlock expected-output test except `bank-smallest`, all 5 rollback CLI tests and 15 unit checks fail |
 | Availability checked before need | `bank-classic` and 2 unit checks fail |
+
+#### Same process after a denial (Issue #5)
+
+**Purpose.** The Issue #4 tests show that a denied request leaves the state unchanged. This test
+goes one step further: after a request is denied, the **same process** makes a valid request.
+It must be granted on the restored state, with the hand-computed safe sequence and the new
+Available. The expected values were **computed by hand before the program was run**; none was
+copied from program output.
+
+The state (`tests/deadlock/bank-same-process.txt`). Need = Max − Allocation, and the total units
+per resource (Available + Allocation) are 5 3 3:
+
+| Process | Allocation | Max | Need |
+|---------|-----------|-----|------|
+| P0 | 1 0 0 | 3 1 2 | 2 1 2 |
+| P1 | 1 1 0 | 4 2 1 | 3 1 1 |
+| P2 | 0 1 1 | 0 2 2 | 0 1 1 |
+| P3 | 1 0 1 | 2 1 1 | 1 1 0 |
+
+Available 2 1 1. Initial safety check: Work 2 1 1 → P2 2 2 2 → P0 3 2 2 → P1 4 3 2 → P3 5 3 3,
+so the state is SAFE (P0 and P1 do not fit at first; after P2 the scan restarts from P0).
+
+| # | Request | Hand computation | Result | Available / Allocation(P1) / Need(P1) after |
+|---|---------|------------------|--------|---------------------------------------------|
+| 1 | P1 2 0 0 | ≤ Need 3 1 1, ≤ Available 2 1 1. Tentative: Available 0 1 1, Allocation(P1) 3 1 0, Need(P1) 1 1 1. Work 0 1 1 → P2 0 2 2 → no Need fits (P0, P1 and P3 each need R0, which stays 0) | DENIED (unsafe), rolled back | unchanged: 2 1 1 / 1 1 0 / 3 1 1 |
+| 2 | P1 1 0 0 | ≤ Need 3 1 1, ≤ Available 2 1 1. Tentative: Available 1 1 1, Allocation(P1) 2 1 0, Need(P1) 2 1 1. Work 1 1 1 → P2 1 2 2 → P3 2 2 3 → P0 3 2 3 → P1 5 3 3 | GRANTED, safe sequence P2 P3 P0 P1 | 1 1 1 / 2 1 0 / 2 1 1; P0, P2, P3 unchanged |
+
+- The partial Work **0 2 2** after P2 in request 1 shows that the check ran on the tentative
+  state; from the original Available 2 1 1 it would have been 2 2 2.
+- Request 2 depends on the rollback: had request 1's tentative allocation stayed, Available R0
+  would be 0 and request 2 would be denied as *resources unavailable*.
+- The final Work 5 3 3 equals the total units, and the safe sequence after the grant
+  (P2 P3 P0 P1) differs from the initial one (P2 P0 P1 P3), so it is really recomputed.
+
+The test runs at two levels:
+
+- **Unit test** (`test_same_process_after_denial` in `tests/test_banker.c`, 6 checks): it calls
+  `bank_safety` and `bank_request` directly and compares the outcome, the safe sequence, the
+  Work trace, every cell of Available, Allocation, Need and Max, and the total units per resource
+  with literal hand-computed arrays: once after the denial, once after the grant.
+- **CLI** (`tests/run-deadlock-tests.sh`, 3 tests): `bank-same-process.txt` is compared byte for
+  byte with the hand-written `tests/expected/bank-same-process.txt`. A `(same process)` test runs
+  the denial alone and compares the `Initial state` and `Final state` blocks with literal values
+  in the script. Another runs both requests and checks the `GRANTED, safe sequence P2 P3 P0 P1`
+  and `Available now: [1 1 1]` lines and the final Available, Allocation and Need.
+
+Run:
+
+```bash
+make test                                   # everything, including this test
+make asan                                   # the same under ASan + UBSan
+make && make build/test_banker && MINIOS=./minios TEST_BANKER=build/test_banker \
+    bash tests/run-deadlock-tests.sh        # Module C only
+./minios deadlock bank tests/deadlock/bank-same-process.txt   # the scenario itself
+```
+
+Expected result: the `(bank) tests/deadlock/bank-same-process.txt` line, both `(same process)`
+lines and every `same process:` unit check print `PASS`. The unit test ends with
+`Total: 38, passed: 38, failed: 0`, and the Module C suite with `Total: 71, passed: 71, failed: 0`
+(69 under `make asan`).
+
+Checking that the test catches real bugs (each bug injected into the rollback in `bank_request`,
+in a temporary copy outside the repository):
+
+| Injected bug | Issue #5 tests that fail |
+|--------------|--------------------------|
+| No rollback after an unsafe tentative allocation | all 3 CLI tests; 3 of the 6 unit checks (state after the denial, the grant, state after the grant) |
+| Rollback restores Available only | all 3 CLI tests; the same 3 unit checks |
+| Rollback restores Available and Allocation but not Need | all 3 CLI tests; the same 3 unit checks |
+| Rollback restores Allocation and Need but not Available | all 3 CLI tests; the same 3 unit checks |
+
+The other 3 unit checks (initial state, initial safe sequence, the unsafe outcome and its
+partial Work) do not depend on the rollback, so they pass in every case.
 
 ### Module C2 tests
 
@@ -1762,8 +1841,8 @@ Further cases:
 Run:
 
 ```bash
-make test        # everything; Module C ends with "Total: 68, passed: 68, failed: 0"
-make asan        # the same under ASan + UBSan: "Total: 66, ..." (no ulimit tests)
+make test        # everything; Module C ends with "Total: 71, passed: 71, failed: 0"
+make asan        # the same under ASan + UBSan: "Total: 69, ..." (no ulimit tests)
 make && make build/test_banker build/test_detect && \
     MINIOS=./minios TEST_BANKER=build/test_banker TEST_DETECT=build/test_detect \
     bash tests/run-deadlock-tests.sh

@@ -79,6 +79,7 @@ cases=(
     "bank-unsafe.txt|tests/deadlock/bank-unsafe.txt|unsafe start; zero and non-zero requests denied as unsafe; unavailable"
     "bank-boundary.txt|tests/deadlock/bank-boundary.txt|INT_MAX values: totals of exactly INT_MAX, request of INT_MAX units"
     "bank-rollback.txt|tests/deadlock/bank-rollback.txt|unsafe (tentative allocation rolled back), exceeds need, unavailable, then a grant that needs the restored state"
+    "bank-same-process.txt|tests/deadlock/bank-same-process.txt|P1 denied as unsafe, then a valid request of the same P1 granted on the restored state (Issue #5)"
 )
 
 for entry in "${cases[@]}"; do
@@ -167,6 +168,46 @@ run "$MINIOS" deadlock bank "$rollback_input"
     state_is Initial "$initial_available" "$initial_allocation" "$initial_need" &&
     state_is Final "$granted_available" "$granted_allocation" "$granted_need"
 report $? "(rollback) 3 denials then P3 1 0 0: GRANTED, final Available 0 1 0, Allocation(P3) 2 1 1, Need(P3) 0 1 1"
+
+# ---- same process after a denial (instructor feedback, Issue #5) ----
+# P1 2 0 0 is denied as unsafe after a tentative allocation; then the same
+# process asks P1 1 0 0, which must be granted on the restored state. All
+# values below were computed by hand (README "Same process after a
+# denial"), not copied from any program output or expected file.
+same_input=tests/deadlock/bank-same-process.txt
+
+sp_available='[2 1 1]'
+sp_allocation=$'P0 [1 0 0]\nP1 [1 1 0]\nP2 [0 1 1]\nP3 [1 0 1]'
+sp_need=$'P0 [2 1 2]\nP1 [3 1 1]\nP2 [0 1 1]\nP3 [1 1 0]'
+# After the grant P1 1 0 0: Available - 1 0 0, Allocation(P1) + 1 0 0,
+# Need(P1) - 1 0 0.
+sp_granted_available='[1 1 1]'
+sp_granted_allocation=$'P0 [1 0 0]\nP1 [2 1 0]\nP2 [0 1 1]\nP3 [1 0 1]'
+sp_granted_need=$'P0 [2 1 2]\nP1 [2 1 1]\nP2 [0 1 1]\nP3 [1 1 0]'
+
+# The denial alone: the final state must equal the initial state.
+{ grep -v '^request' "$same_input"; echo "request P1 2 0 0"; } > "$tmpdir/same-denied.txt"
+run "$MINIOS" deadlock bank "$tmpdir/same-denied.txt"
+[ "$status" -eq 0 ] && [ ! -s "$err_file" ] && in_time && ! sanitizer_report &&
+    grep -qxF "  Safety check: work [0 1 1] -> P2 [0 2 2] -> stuck" "$out_file" &&
+    grep -qxF "  DENIED (unsafe): P0 P1 P3 cannot finish; state unchanged" "$out_file" &&
+    grep -qxF "Requests: 1 (granted 0, exceeds need 0, unavailable 0, unsafe 1)" "$out_file" &&
+    state_is Initial "$sp_available" "$sp_allocation" "$sp_need" &&
+    state_is Final "$sp_available" "$sp_allocation" "$sp_need"
+report $? "(same process) P1 2 0 0 denied (unsafe): Available, Allocation, Need after = before = hand-computed"
+
+# The denial, then the valid request of the same process.
+run "$MINIOS" deadlock bank "$same_input"
+[ "$status" -eq 0 ] && [ ! -s "$err_file" ] && in_time && ! sanitizer_report &&
+    grep -qxF "Initial state: SAFE, safe sequence P2 P0 P1 P3" "$out_file" &&
+    grep -qxF "Request 2 (line 12): P1 requests [1 0 0]" "$out_file" &&
+    grep -qxF "  Safety check: work [1 1 1] -> P2 [1 2 2] -> P3 [2 2 3] -> P0 [3 2 3] -> P1 [5 3 3]" "$out_file" &&
+    grep -qxF "  GRANTED, safe sequence P2 P3 P0 P1" "$out_file" &&
+    grep -qxF "  Available now: $sp_granted_available" "$out_file" &&
+    grep -qxF "Requests: 2 (granted 1, exceeds need 0, unavailable 0, unsafe 1)" "$out_file" &&
+    state_is Initial "$sp_available" "$sp_allocation" "$sp_need" &&
+    state_is Final "$sp_granted_available" "$sp_granted_allocation" "$sp_granted_need"
+report $? "(same process) P1 denied, then P1 1 0 0: GRANTED, P2 P3 P0 P1, Available 1 1 1, Allocation(P1) 2 1 0, Need(P1) 2 1 1"
 
 # ---- C2: deadlock detection and recovery ----
 # Every expected file was computed by hand before the program was run.
