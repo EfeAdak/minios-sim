@@ -1,5 +1,5 @@
 Gantt (PRIO):
-| IDLE 0-3 | P2 3-4 | CS 4-6 | P1 6-8 |
+| IDLE 0-3 | P2 3-4 | IDLE 4-6 | P1 6-8 |
 
 PID      Arrival Completion Turnaround Waiting Response
 P1             3          8          5       3        3

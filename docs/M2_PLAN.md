@@ -155,11 +155,11 @@ output layout, aging and the PID order.
 | `--trace` + `--csv` | rejected | both optional flags; `--csv` prints only the rows | accepted: CSV only |
 | Variant line | — | `-a hrrn\|lottery\|mlfq [-q] [--seed S]` | recognized; "not implemented yet" (hrrn, final stage) or "not implemented" (not ours), exit 1 |
 | Architecture | one loop with `if (policy == …)` branches | pluggable policy (struct of function pointers) | `SchedPolicyOps` (`pick_next`, `preempts`, `on_tick`, `ticks_to_preempt`, `time_sliced`); the loop calls only the hooks |
-| Gantt | ` [0-2:P1] [2-4:P2]` | `\| P1 0-2 \| P2 2-4 \|` | §4 A5 format (`IDLE`, `CS`) |
+| Gantt | ` [0-2:P1] [2-4:P2]` | `\| P1 0-2 \| P2 2-4 \|` | §4 A5 format; idle time and the C idle ticks of a context switch are `IDLE` (one cell when adjacent) |
 | Trace | table with Tick/PID/From/To/Event | `t=5 P2 READY -> RUNNING` | §4 A2 format |
 | Table and averages | Waiting, Response, Turnaround, Completion; averages waiting first | arrival, completion, turnaround, waiting, response; averages of turnaround, waiting, response | §4 order (the CSV order) |
 | PID order | `strcmp` (P10 before P2) | "smaller pid" | natural order (P2 before P10) in admissions, tie-breaks and CSV rows |
-| Worked example | — | §4 A5 RR q=2 | `tests/sched-spec-rr.txt`, reproduced byte for byte (text, trace, CSV) |
+| Worked example | — | §4 A5 RR q=2 | `tests/sched-spec-rr.txt`, reproduced byte for byte (text, trace, CSV), also with `-c 1` (by hand) |
 
 Kept unchanged: the integer-overflow handling (64-bit times), the tick skipping, the safety limits
 and every error check of M1. Every M1 expected file was converted to the new layout mechanically;
@@ -170,8 +170,21 @@ floor at 0 changed none of them.
 aging is cumulative over the whole READY time and not reset after dispatch, applied after the
 burst end and before the preemption check; equal values never preempt; the natural PID order
 (non-numeric parts by byte, leading zeros by byte); the context-switch details (READY during the
-switch, response to the first executed tick); the report layout around the §4 lines
-(`CPU utilization` with 2 decimals); `-c` and `--aging` accepted by `--compare` as extensions.
+switch, which is shown as `IDLE`; adjacent idle and switch ticks form one Gantt cell); the
+report layout around the §4 lines (`CPU utilization` with 2 decimals); `-c` and `--aging`
+accepted by `--compare` as extensions.
+
+**Settled after the M2 final review** (course decisions):
+- Response time = the first READY → RUNNING transition − arrival. With a switch cost this
+  transition comes after the switch ticks; the code and the trace already did this, so nothing
+  changed. It is checked by a hand-computed case: the §4 A5 input with `-c 1`
+  (response 0 / 2 / 4, `tests/expected/sched-spec-rr-rr-q2-c1*`).
+- The C ticks of a context switch are idle ticks (§4 A4), so the Gantt chart shows them as
+  `IDLE` instead of `CS`. Only the Gantt printing changed; the switch count, the overhead, the
+  metrics and the simulation are the same. The affected expected files were converted by text
+  (`CS` → `IDLE`, adjacent idle cells merged: two files).
+- HRRN (the personal scheduling variant) belongs to the Final stage (§8.1, §8.3, §11); it is not
+  an M2 requirement.
 
 ## Module C compliance (stage 2 of the remaining tasks)
 

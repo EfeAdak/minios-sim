@@ -1,5 +1,5 @@
 Gantt (FCFS):
-| P1 0-2 | CS 2-3 | P2 3-4 | CS 4-5 | P1 5-6 |
+| P1 0-2 | IDLE 2-3 | P2 3-4 | IDLE 4-5 | P1 5-6 |
 
 PID      Arrival Completion Turnaround Waiting Response
 P1             0          6          6       1        0

@@ -1,0 +1,35 @@
+Gantt (RR):
+| P1 0-2 | IDLE 2-3 | P2 3-5 | IDLE 5-6 | P3 6-7 | IDLE 7-8 | P1 8-10 | IDLE 10-11 | P2 11-12 | IDLE 12-13 | P1 13-14 |
+
+PID      Arrival Completion Turnaround Waiting Response
+P1             0         14         14       9        0
+P2             1         12         11       8        2
+P3             2          7          5       4        4
+Average turnaround time: 10.00
+Average waiting time: 7.00
+Average response time: 2.00
+CPU utilization: 64.29%
+Throughput: 21.43 processes/100 ticks
+Context switches: 5 (cost 1, overhead 5 ticks)
+
+Trace (RR):
+t=0 P1 NEW -> READY
+t=0 P1 READY -> RUNNING
+t=1 P2 NEW -> READY
+t=2 P3 NEW -> READY
+t=2 P1 RUNNING -> READY
+t=2 P2 switch-start
+t=3 P2 READY -> RUNNING
+t=5 P2 RUNNING -> READY
+t=5 P3 switch-start
+t=6 P3 READY -> RUNNING
+t=7 P3 RUNNING -> TERMINATED
+t=7 P1 switch-start
+t=8 P1 READY -> RUNNING
+t=10 P1 RUNNING -> READY
+t=10 P2 switch-start
+t=11 P2 READY -> RUNNING
+t=12 P2 RUNNING -> TERMINATED
+t=12 P1 switch-start
+t=13 P1 READY -> RUNNING
+t=14 P1 RUNNING -> TERMINATED

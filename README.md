@@ -183,9 +183,13 @@ Context switches: 5 (cost 0, overhead 0 ticks)
 ```
 
 - **Gantt chart** in the format of §4 A5, `| P1 0-2 | P2 2-4 | ... |`, preceded by a line naming
-  the algorithm. Idle time is `| IDLE 3-4 |`, a context switch with `-c` is `| CS 3-4 |`.
+  the algorithm. Idle time is `| IDLE 3-4 |`. A context switch with `-c C` costs C idle ticks
+  (§4 A4), so it is shown as `IDLE` too, and neighbouring idle and switch ticks form one cell:
+  `-a rr -q 2 -c 1` on the worked example gives `| P1 0-2 | IDLE 2-3 | P2 3-5 | ...`. The
+  number of switches and their overhead are in the context-switch line.
 - **Per-process table** (input order): arrival; completion; turnaround = completion − arrival;
-  waiting = total time in READY; response = first dispatch − arrival.
+  waiting = total time in READY; response = first dispatch (the first READY → RUNNING
+  transition) − arrival.
 - **Averages** of turnaround, waiting and response with 2 decimals; **CPU utilization** (%); **throughput**
   (processes per 100 ticks); the number of **context switches**, with the cost and the total overhead.
 - `--trace` appends every transition after the normal output, in the format of §4 A2,
@@ -256,9 +260,11 @@ These are our decisions, not requirements of the specification:
   before `P10`; other characters compare by byte, so `B` comes before `P1`; two PIDs that differ
   only in leading zeros (`P01`, `P1`) fall back to plain byte order. The same order is used for
   admissions in the same tick, every tie-break and the CSV rows (`tests/sched-pid-order.txt`).
-- **Context switch details.** The incoming process stays READY during the switch and becomes
-  RUNNING on its first executed tick, so its waiting time includes the switch and its response
-  time is measured to that tick. A switch is not interrupted; arrivals and I/O completions during
+- **Context switch details.** The incoming process stays READY during the switch; its
+  READY → RUNNING transition (its dispatch) happens when the switch is over, at its first
+  executed tick. So its waiting time includes the switch, and its response time ends at that
+  transition, as the trace shows (`t=2 P2 switch-start`, `t=3 P2 READY -> RUNNING`). In the
+  Gantt chart the switch ticks are `IDLE`. A switch is not interrupted; arrivals and I/O completions during
   a switch are still processed at their ticks. If a strictly better process arrived during the
   switch, it preempts the incoming process before that runs (another switch; the trace shows
   `switch-cancel`). The RR quantum counts execution ticks only. Switch ticks count toward the
@@ -1447,7 +1453,7 @@ make tsan-race   # controlled experiment: the data race of sync race --unsafe (p
 - Every test prints `PASS` or `FAIL`, and each suite ends with `Total: N, passed: P, failed: F`.
   If any test fails, the command exits with a non-zero status.
 - `make test` runs six suites:
-  - `tests/run-sched-tests.sh` (Module A, 141 tests, see [Module A tests](#module-a-tests));
+  - `tests/run-sched-tests.sh` (Module A, 144 tests, see [Module A tests](#module-a-tests));
   - `tests/run-sync-tests.sh` (Module B, 141 tests, see [Module B tests: common rules](#module-b-tests-common-rules), [Module B1 tests](#module-b1-tests),
     [Module B2 tests](#module-b2-tests), [Module B3 tests](#module-b3-tests) and
     [Module B4 tests](#module-b4-tests));
@@ -1457,8 +1463,9 @@ make tsan-race   # controlled experiment: the data race of sync race --unsafe (p
     [Variant generator tests](#variant-generator-tests));
   - `tests/test_common.c` (24 checks);
   - `tests/test_csem.c` (semaphore unit test, 23 checks).
-- The Module A suite has 141 tests:
-  - 64 hand-verified expected outputs (the §4 A5 worked example among them)
+- The Module A suite has 144 tests:
+  - 67 hand-verified expected outputs (the §4 A5 worked example among them, also with a
+    context-switch cost of 1)
   - 67 invalid inputs, invocations and safety-limit cases
   - 3 generated error cases: too many processes; too many CPU bursts on one 4 MB line;
     an allocation failure forced with `ulimit -v`
@@ -1472,7 +1479,7 @@ make tsan-race   # controlled experiment: the data race of sync race --unsafe (p
 - Every command must also finish within 30 seconds, or the test fails.
 - `make asan` runs the same tests except the `ulimit -v` ones: AddressSanitizer reserves a huge amount
   of virtual memory and cannot start under `ulimit -v`. It also skips the Module B time-limit
-  tests, which need the separate 200 ms build. So `make asan` reports 140 (Module A), 129
+  tests, which need the separate 200 ms build. So `make asan` reports 143 (Module A), 129
   (Module B), 79 (Module C), 55 (variant generator), 24 and 23 tests.
 - `make tsan` covers the threaded code only. Module C and the variant generator create no
   threads, so they are checked by `make test` and `make asan`.
@@ -2106,6 +2113,31 @@ RR with quantum 2, by hand:
 Three tests: the text output, the text output with `--trace` (every transition by hand) and the
 CSV output, each byte for byte.
 
+The same input with a context-switch cost of 1 (`-a rr -q 2 -c 1`), by hand: every switch takes
+one idle tick and the quantum counts execution ticks only.
+
+| Ticks | CPU | Reason |
+|-------|-----|--------|
+| 0-2 | P1 | First dispatch: no switch |
+| 2-3 | IDLE | P3 arrives, P1 expires (READY P2, P3, P1); switch to P2 |
+| 3-5 | P2 | P2: READY → RUNNING at 3 |
+| 5-6 | IDLE | P2 expires (READY P3, P1, P2); switch to P3 |
+| 6-7 | P3 | P3 terminates at 7 |
+| 7-8 | IDLE | Switch to P1 |
+| 8-10 | P1 | P1 expires at 10 (READY P2, P1) |
+| 10-11 | IDLE | Switch to P2 |
+| 11-12 | P2 | P2 terminates at 12 |
+| 12-13 | IDLE | Switch to P1 |
+| 13-14 | P1 | P1 terminates at 14 |
+
+- Completion 14 / 12 / 7; turnaround 14 / 11 / 5; waiting 9 (2–8, 10–13) / 8 (1–3, 5–11) /
+  4 (2–6); response = first READY → RUNNING − arrival: 0 − 0 = 0, 3 − 1 = 2, 6 − 2 = 4.
+- Averages: turnaround 30/3 = 10.00, waiting 21/3 = 7.00, response 6/3 = 2.00.
+- Context switches 5, overhead 5 ticks; CPU utilization 9/14 = 64.29%; throughput
+  3/14 × 100 = 21.43.
+
+Three more tests (text, `--trace`, CSV) check this case byte for byte.
+
 #### FCFS with I/O (`tests/sched-io.txt`, the course guide's example)
 
 ```text
@@ -2155,7 +2187,7 @@ changed them.
 | Expected file | Command | What it checks |
 |---------------|---------|----------------|
 | `sched-io-fcfs-c1.txt` | `-a fcfs -c 1 tests/sched-io.txt` | I/O completes during a switch; idle gap disappears |
-| `sched-cs-fcfs.txt`, `-c2` | `-a fcfs [-c 2] tests/sched-cs.txt` | Switch counted at cost 0, no `CS` cell; no switch on same-process return |
+| `sched-cs-fcfs.txt`, `-c2` | `-a fcfs [-c 2] tests/sched-cs.txt` | Switch counted at cost 0, no idle cell; no switch on same-process return |
 | `sched-sjf-sjf.txt`, `-c1` | `-a sjf [-c 1] tests/sched-sjf.txt` | SJF with and without switch cost |
 | `sched-priority-priority-c1.txt` | `-a prio --aging 5 -c 1 tests/sched-priority.txt` | Priority preemption with switch cost |
 | `sched-srtf-srtf-c2.txt` | `-a srtf -c 2 tests/sched-srtf.txt` | Arrival during a switch, preemption after the switch |
@@ -2225,7 +2257,7 @@ preemption hands it the CPU.
   - Gantt chart in the §4 A5 format, per-process metrics and averages; reproduces the §4 A5
     worked example.
   - `--trace`, `--csv` and `--compare`.
-  - `make test` / `make asan` with 141 automated tests.
+  - `make test` / `make asan` with 144 automated tests.
   - The personal scheduling variant (HRRN) is still to be developed (final stage).
 - Milestone 2 (Modules B and C, personal variant generator): **in progress**.
   - Stage 1 (architecture and infrastructure) is done: command dispatch, common helpers,

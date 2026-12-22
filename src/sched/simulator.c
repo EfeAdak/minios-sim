@@ -119,8 +119,8 @@ static long long ticks_to_next_event(
     return ticks == LLONG_MAX || ticks < 1 ? 1 : ticks;
 }
 
-// Gantt marker for a context-switch segment
-// (-1 is IDLE, -2 is "no segment yet").
+// Gantt marker for a context-switch segment, printed as IDLE
+// (-1 is an idle CPU, -2 is "no segment yet").
 #define SEGMENT_CS (-3)
 
 typedef struct {
@@ -159,16 +159,33 @@ static int segment_add(
     return 0;
 }
 
-// One cell of the Gantt chart in the format of §4 A5, "| P1 0-2 "; the
-// closing "|" follows the last cell. A context switch (-c) is shown as CS.
-static void print_segment(
+// Prints the Gantt chart in the format of §4 A5, "| P1 0-2 | ... |".
+// A context switch costs C idle ticks (§4 A4), so its segments are shown
+// as IDLE like an idle CPU; neighbouring idle cells (switches and idle
+// gaps) form one cell. The switch count and overhead are reported
+// separately.
+static void print_gantt(
     const Process *processes,
-    const Segment *s
+    const SegmentList *gantt
 ) {
-    const char *who = s->who == SEGMENT_CS ? "CS"
-                    : s->who == -1 ? "IDLE" : processes[s->who].pid;
+    size_t i = 0;
 
-    printf("| %s %lld-%lld ", who, s->start, s->end);
+    while (i < gantt->count) {
+        const Segment *first = &gantt->items[i];
+        size_t next = i + 1;
+
+        if (first->who < 0) {
+            while (next < gantt->count && gantt->items[next].who < 0)
+                ++next;
+        }
+
+        printf("| %s %lld-%lld ",
+               first->who < 0 ? "IDLE" : processes[first->who].pid,
+               first->start, gantt->items[next - 1].end);
+        i = next;
+    }
+
+    printf("|\n\n");
 }
 
 int sched_run(
@@ -378,7 +395,8 @@ int sched_run(
         }
 
         // 6. Gantt chart
-        //    (back-to-back switches stay separate segments)
+        //    (switches are recorded as segments of their own;
+        //    print_gantt shows them, and idle gaps next to them, as IDLE)
         int shown = cs_left > 0 ? SEGMENT_CS : running;
 
         if (shown != previous_running ||
@@ -455,13 +473,13 @@ int sched_run(
 
     printf("Gantt (%s):\n", ops->name);
 
-    for (size_t i = 0; i < gantt.count; ++i)
-        print_segment(processes, &gantt.items[i]);
+    print_gantt(processes, &gantt);
 
     // Per-process table (§4 A5), in input order, with the columns of the
     // CSV format: turnaround = completion - arrival, waiting = total time
-    // in READY, response = first dispatch - arrival.
-    printf("|\n\n%-8s %7s %10s %10s %7s %8s\n",
+    // in READY, response = first dispatch (READY -> RUNNING, after the
+    // switch ticks) - arrival.
+    printf("%-8s %7s %10s %10s %7s %8s\n",
            "PID", "Arrival", "Completion", "Turnaround",
            "Waiting", "Response");
 

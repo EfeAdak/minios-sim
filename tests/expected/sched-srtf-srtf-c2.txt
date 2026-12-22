@@ -1,5 +1,5 @@
 Gantt (SRTF):
-| P1 0-2 | CS 2-4 | CS 4-6 | P3 6-7 | CS 7-9 | P2 9-12 | CS 12-14 | P1 14-19 |
+| P1 0-2 | IDLE 2-6 | P3 6-7 | IDLE 7-9 | P2 9-12 | IDLE 12-14 | P1 14-19 |
 
 PID      Arrival Completion Turnaround Waiting Response
 P1             0         19         19      12        0

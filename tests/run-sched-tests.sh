@@ -81,6 +81,9 @@ cases=(
     "sched-spec-rr-rr-q2.txt|sched -a rr -q 2 tests/sched-spec-rr.txt"
     "sched-spec-rr-rr-q2-trace.txt|sched -a rr -q 2 --trace tests/sched-spec-rr.txt"
     "sched-spec-rr-rr-q2.csv|sched -a rr -q 2 --csv tests/sched-spec-rr.txt"
+    "sched-spec-rr-rr-q2-c1.txt|sched -a rr -q 2 -c 1 tests/sched-spec-rr.txt"
+    "sched-spec-rr-rr-q2-c1-trace.txt|sched -a rr -q 2 -c 1 --trace tests/sched-spec-rr.txt"
+    "sched-spec-rr-rr-q2-c1.csv|sched -a rr -q 2 -c 1 --csv tests/sched-spec-rr.txt"
     # prio and --aging N (§4 A3): off unless given; one level per N ticks
     # in READY; never below 0; an equal priority never preempts
     "sched-aging-prio.csv|sched -a prio --csv tests/sched-aging.txt"
