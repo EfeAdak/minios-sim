@@ -32,7 +32,11 @@ long long util_monotonic_ns(void);
 // Returns 0, or -1 if the sleep failed.
 int util_sleep_ms(long ms);
 
-// Seeded pseudo-random numbers for simulated durations (B4 sleeps).
+// The same in microseconds (B2's short seeded sleeps).
+int util_sleep_us(long us);
+
+// Seeded pseudo-random numbers for simulated durations (B2, B3 and B4
+// sleeps, B4 arrival gaps).
 // splitmix64 with an explicit state: every thread keeps its own state, so
 // no PRNG state is shared between threads. The same seed always gives the
 // same sequence. This is NOT the variant generator's PRNG (§8.2, which is

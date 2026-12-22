@@ -1,8 +1,13 @@
 // Module B: process synchronization (Milestone 2).
 //
-// The command syntax below is PROVISIONAL: the course specification (§5)
-// is not available yet. Parsing lives in src/sync/cli.c only, so the
-// syntax can be changed without touching the synchronization code.
+// Command syntax of the course specification (§5):
+//   minios sync race -t THREADS -n INCREMENTS [--unsafe]
+//   minios sync pc -p PRODUCERS -c CONSUMERS -b BUFFER -n ITEMS [--seed S]
+//   minios sync philo -n PHILOSOPHERS -m MEALS --strategy naive|ordered|waiter [--seed S]
+//   minios sync barber -c CHAIRS -n CUSTOMERS [--seed S]
+// `sync rw` and `sync smokers` are the variants not assigned to us (v = 12
+// is the barber); they print "not implemented" and exit with status 1.
+// Parsing and output live in src/sync/cli.c only.
 
 #ifndef SYNC_H
 #define SYNC_H
@@ -17,15 +22,18 @@ int sync_command(int argc, char *argv[]);
 
 // Usage texts (after the program name). SYNC_USAGE is the short form shown
 // in the top-level usage line; each subcommand prints its own full form.
-#define SYNC_USAGE "sync counter|prodcons|philosophers|barber [options]"
-#define SYNC_COUNTER_USAGE \
-    "sync counter [--mode safe|unsafe] [-t threads] [-n increments]"
-#define SYNC_PRODCONS_USAGE \
-    "sync prodcons [-p producers] [-c consumers] [-b buffer-size] [-n items]"
-#define SYNC_PHILOSOPHERS_USAGE \
-    "sync philosophers [--mode naive|ordered|waiter] [-n philosophers] [-m meals]"
-#define SYNC_BARBER_USAGE \
-    "sync barber [-c customers] [-s chairs] [--seed n] [-w arrival-window-ms] [-t haircut-ms]"
+#define SYNC_USAGE "sync race|pc|philo|barber [options]"
+#define SYNC_RACE_USAGE "sync race -t THREADS -n INCREMENTS [--unsafe]"
+#define SYNC_PC_USAGE \
+    "sync pc -p PRODUCERS -c CONSUMERS -b BUFFER -n ITEMS [--seed S]"
+#define SYNC_PHILO_USAGE \
+    "sync philo -n PHILOSOPHERS -m MEALS --strategy naive|ordered|waiter [--seed S]"
+#define SYNC_BARBER_USAGE "sync barber -c CHAIRS -n CUSTOMERS [--seed S]"
+
+// Seed used by pc, philo and barber when --seed is not given. The seed
+// fixes every random duration (and the barber's arrival gaps), not the
+// thread interleaving.
+#define SYNC_DEFAULT_SEED 1
 
 // Wall-clock budget for the threaded part of a sync run. Workers stop
 // when it is used up and the run is reported as an error. It leaves room
@@ -35,19 +43,16 @@ int sync_command(int argc, char *argv[]);
 #define SYNC_TIME_LIMIT_MS 25000
 #endif
 
-// ---- B1: shared counter ------------------------------------------------
+// ---- B1: race condition (shared counter) -------------------------------
 
 typedef enum {
-    COUNTER_SAFE,     // every increment under a pthread mutex
-    COUNTER_UNSAFE    // unsynchronized read-modify-write (deliberate race)
+    COUNTER_SAFE,     // default: every increment under a pthread mutex
+    COUNTER_UNSAFE    // --unsafe: no lock (deliberate data race)
 } CounterMode;
-
-#define COUNTER_DEFAULT_THREADS 4
-#define COUNTER_DEFAULT_INCREMENTS 1000000
 
 // Upper bound for threads * increments, so that even the slowest case
 // (62 threads contending for one mutex) ends well inside the time budget.
-// See README "Module B1: Shared Counter" for the measurements.
+// See README "Module B1: Race Condition" for the measurements.
 #ifndef COUNTER_MAX_TOTAL
 #define COUNTER_MAX_TOTAL 100000000LL
 #endif
@@ -72,23 +77,26 @@ int counter_run(
     size_t error_size
 );
 
-// ---- B2: producer-consumer ---------------------------------------------
+// ---- B2: bounded buffer (producer-consumer) ----------------------------
 
-#define PRODCONS_DEFAULT_PRODUCERS 2
-#define PRODCONS_DEFAULT_CONSUMERS 2
-#define PRODCONS_DEFAULT_BUFFER 4
-#define PRODCONS_DEFAULT_ITEMS 20
-
-// Bounds memory (slots, event log, per-ID tables) and output size: every
-// item produces two event lines.
+// Bounds memory (slots, event log, per-ID tables), output size (two event
+// lines per item) and run time (two seeded sleeps per item).
 #define PRODCONS_MAX_BUFFER 100000
-#define PRODCONS_MAX_ITEMS 100000
+#define PRODCONS_MAX_ITEMS 10000
+
+// Before every put and every take a worker sleeps a seeded random
+// 0 .. PRODCONS_MAX_SLEEP_US microseconds, so that different interleavings
+// become visible. 0 means no sleep at all.
+#ifndef PRODCONS_MAX_SLEEP_US
+#define PRODCONS_MAX_SLEEP_US 200
+#endif
 
 typedef struct {
     int producers;     // >= 1; producers + consumers <= MINIOS_MAX_WORKER_THREADS
     int consumers;     // >= 1
     int buffer_size;   // 1 .. PRODCONS_MAX_BUFFER
     int items;         // 1 .. PRODCONS_MAX_ITEMS; item IDs are 1 .. items
+    int seed;          // 0 .. INT_MAX
 } ProdConsConfig;
 
 typedef enum { PRODCONS_PUT, PRODCONS_TAKE } ProdConsEventType;
@@ -101,6 +109,7 @@ typedef struct {
     int item;        // item ID
     int slot;        // circular-buffer slot used
     int count;       // items in the buffer after the operation
+    long long time_ns;   // since the start of the run
 } ProdConsEvent;
 
 typedef struct {
@@ -109,6 +118,8 @@ typedef struct {
 
     int *per_producer;          // items put by each producer
     int *per_consumer;          // items taken by each consumer
+    long long *slept_us;        // seeded sleep total per worker: P1..Pp, C1..Cc
+                                // (depends on the seed only, not on timing)
 
     long long produced;
     long long consumed;
@@ -131,6 +142,8 @@ typedef struct {
 // Runs the producers and consumers to completion. Producer i (0-based)
 // puts items/producers items, plus one if i < items % producers; consumers
 // share the takes the same way, so uneven splits are handled exactly.
+// Worker k's sleeps come from its own stream util_rand_seed(seed, k)
+// (producers 1..P, consumers P+1..P+C); no PRNG state is shared.
 //
 // Returns 0 when the run completed (the caller still inspects the result
 // fields to decide whether it is correct), or -1 with a one-line message
@@ -153,23 +166,28 @@ void prodcons_free_result(ProdConsResult *result);
 typedef enum {
     PHIL_NAIVE,      // left fork, then right fork: circular wait possible
     PHIL_ORDERED,    // lower-numbered fork first: no circular wait
-    PHIL_WAITER      // a central waiter grants both forks together (provisional)
+    PHIL_WAITER      // a csem_t admits at most N-1 philosophers to the table
 } PhilMode;
 
-#define PHIL_DEFAULT_PHILOSOPHERS 5
-#define PHIL_DEFAULT_MEALS 3
 #define PHIL_MIN_PHILOSOPHERS 2
 // Philosophers + watchdog + main must stay within MINIOS_MAX_THREADS.
 #define PHIL_MAX_PHILOSOPHERS (MINIOS_MAX_THREADS - 2)
 #define PHIL_MAX_MEALS 100
 
-// Fixed activity durations. They keep the runs short and make waiting
-// visible; overridable at build time.
-#ifndef PHIL_THINK_MS
-#define PHIL_THINK_MS 1
+// Seeded activity durations: every think and every meal lasts a random
+// MIN .. MAX ms drawn from the philosopher's own stream (seed, p). They
+// keep the runs short and make waiting visible; overridable at build time.
+#ifndef PHIL_THINK_MIN_MS
+#define PHIL_THINK_MIN_MS 1
 #endif
-#ifndef PHIL_EAT_MS
-#define PHIL_EAT_MS 2
+#ifndef PHIL_THINK_MAX_MS
+#define PHIL_THINK_MAX_MS 3
+#endif
+#ifndef PHIL_EAT_MIN_MS
+#define PHIL_EAT_MIN_MS 1
+#endif
+#ifndef PHIL_EAT_MAX_MS
+#define PHIL_EAT_MAX_MS 3
 #endif
 
 // Watchdog: no philosopher state change for this long (CLOCK_MONOTONIC)
@@ -183,18 +201,19 @@ typedef struct {
     PhilMode mode;
     int philosophers;   // PHIL_MIN_PHILOSOPHERS .. PHIL_MAX_PHILOSOPHERS
     int meals;          // per philosopher, 1 .. PHIL_MAX_MEALS
+    int seed;           // 0 .. INT_MAX
 } PhilConfig;
 
 typedef enum {
-    PHIL_EV_THINK,         // starts thinking
+    PHIL_EV_THINK,         // starts thinking (value: think ms)
     PHIL_EV_HUNGRY,        // wants to eat (value: meal number)
-    PHIL_EV_ASK,           // waiter mode: asks for both forks (value: left fork)
-    PHIL_EV_GRANT,         // waiter mode: both forks reserved (value: left fork)
+    PHIL_EV_ASK,           // waiter: waits on the seat semaphore
+    PHIL_EV_SEATED,        // waiter: admitted (value: philosophers seated)
     PHIL_EV_WAIT_FORK,     // about to block on a fork (value: fork)
     PHIL_EV_TAKE_FORK,     // holds the fork now (value: fork)
     PHIL_EV_EAT,           // holds both forks, eats (value: meal number)
     PHIL_EV_RELEASE_FORK,  // puts a fork down (value: fork)
-    PHIL_EV_RETURN,        // waiter mode: reservations given back (value: left fork)
+    PHIL_EV_LEAVE,         // waiter: gives the seat back (value: seated after)
     PHIL_EV_DONE           // finished all meals (value: meals eaten)
 } PhilEventType;
 
@@ -215,7 +234,7 @@ typedef struct {
     long long total_meals;
     long long invariant_checks;   // all passed (a failure aborts the run)
     int max_eating;               // most philosophers eating at once
-    int max_granted;              // waiter mode: most grants held at once
+    int max_seated;               // waiter mode: most seated at once
     long long elapsed_ns;
 
     // Set when the watchdog stopped a stalled run (deadlock). Snapshot of
@@ -252,25 +271,24 @@ void phil_free_result(PhilResult *result);
 
 // ---- B4: sleeping barber -----------------------------------------------
 
-#define BARBER_DEFAULT_CUSTOMERS 10
-#define BARBER_DEFAULT_CHAIRS 3
-#define BARBER_DEFAULT_SEED 12
-#define BARBER_DEFAULT_WINDOW_MS 50
-#define BARBER_DEFAULT_HAIRCUT_MS 5
 // Customers + barber + main must stay within MINIOS_MAX_THREADS.
 #define BARBER_MAX_CUSTOMERS (MINIOS_MAX_THREADS - 2)
 #define BARBER_MAX_CHAIRS BARBER_MAX_CUSTOMERS
-// Worst case: window + every customer served one after another at the
-// longest haircut = 5 s + 62 x 200 ms = 17.4 s, inside the time budget.
-#define BARBER_MAX_WINDOW_MS 5000
-#define BARBER_MAX_HAIRCUT_MS 200
+
+// Seeded random durations. Customer i arrives a random gap after customer
+// i - 1 (customer 0: after the start); every haircut lasts a random time.
+// Haircuts are a little longer than the average gap, so the waiting room
+// fills up now and then and some customers are turned away. Worst case:
+// 62 gaps of 8 ms + 62 haircuts of 8 ms = 1 s.
+#define BARBER_GAP_MIN_MS 0
+#define BARBER_GAP_MAX_MS 8
+#define BARBER_HAIRCUT_MIN_MS 3
+#define BARBER_HAIRCUT_MAX_MS 8
 
 typedef struct {
-    int customers;     // 1 .. BARBER_MAX_CUSTOMERS, one thread each
     int chairs;        // waiting-room chairs, 1 .. BARBER_MAX_CHAIRS
+    int customers;     // 1 .. BARBER_MAX_CUSTOMERS, one thread each
     int seed;          // 0 .. INT_MAX
-    int window_ms;     // arrivals spread over 0 .. window_ms after start
-    int haircut_ms;    // haircut length drawn from haircut_ms/2 .. haircut_ms
 } BarberConfig;
 
 typedef enum {
@@ -304,7 +322,7 @@ typedef struct {
     BarberOutcome *outcome;    // per customer
     int *haircuts;             // per customer: haircuts received
     int served;
-    int left;
+    int left;                  // turned away
     int sleeps;                // times the barber went to sleep
     int wakeups;               // times a customer woke the barber
     int max_waiting;           // most customers in the waiting room
@@ -312,11 +330,11 @@ typedef struct {
     long long elapsed_ns;
 } BarberResult;
 
-// Runs one barber thread and one thread per customer. Customer i sleeps a
-// seeded random 0..window_ms after the start, then arrives; its haircut
-// length is also drawn from its own seeded stream (seed, i), so a seed
-// always gives the same arrival and haircut values, while the thread
-// interleaving still varies.
+// Runs one barber thread and one thread per customer. Before any thread
+// starts, the main thread draws from one stream util_rand_seed(seed, 0),
+// for customer 0, 1, ... in order, the arrival gap and then the haircut
+// length. So a seed always gives the same arrival times and haircut
+// lengths, while the thread interleaving still varies.
 // Returns 0 when the run completed (verify the result fields), or -1 with
 // a one-line message for invalid parameters, out of memory, thread
 // creation, semaphore/mutex errors, a violated invariant or the time

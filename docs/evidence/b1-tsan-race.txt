@@ -1,100 +1,67 @@
-B1 shared counter: ThreadSanitizer evidence
+B1 race condition: ThreadSanitizer evidence
 ===========================================
-Date:      2026-12-12 16:14 +0300
-System:    Ubuntu 24.04.1 LTS, WSL2 kernel 6.6.87.2-microsoft-standard-WSL2
-Compiler:  gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, -g -O1 -fsanitize=thread
-Launch:    setarch x86_64 -R (per-process ASLR off; see README "ThreadSanitizer on WSL2")
+Date:      2026-12-22 13:04 +0300
+Commit:    3ff05e2 + uncommitted Module B compliance changes
+System:    Ubuntu 24.04.1 LTS, WSL2 kernel 6.6.87.2-microsoft-standard-WSL2, 20 logical CPUs
+Compiler:  gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+Build:     -g -O1 -fsanitize=thread; launched with setarch x86_64 -R (per-process ASLR off,
+           see README "ThreadSanitizer on WSL2"); TSAN_OPTIONS=halt_on_error=1:exitcode=66 only.
 
-1) Clean suite, safe modes only: make tsan
--------------------------------------------
-PASS  parse_int "5" in [1, 10] -> accepted
-PASS  parse_int "1" in [1, 10] -> accepted
-PASS  parse_int "10" in [1, 10] -> accepted
-PASS  parse_int "0" in [1, 10] -> rejected
-PASS  parse_int "11" in [1, 10] -> rejected
-PASS  parse_int "-1" in [0, 2147483647] -> rejected
-PASS  parse_int "-7" in [-10, 10] -> accepted
-PASS  parse_int "2147483647" in [0, 2147483647] -> accepted
-PASS  parse_int "2147483648" in [0, 2147483647] -> rejected
-PASS  parse_int "99999999999" in [0, 2147483647] -> rejected
-PASS  parse_int "" in [0, 10] -> rejected
-PASS  parse_int "abc" in [0, 10] -> rejected
-PASS  parse_int "1.5" in [0, 10] -> rejected
-PASS  parse_int "3ms" in [0, 10] -> rejected
-PASS  parse_int NULL -> rejected
-PASS  monotonic_ns available
-PASS  sleep_ms(20) lasts at least 20 ms
-PASS  sleep_ms(0) and sleep_ms(-5) return immediately
-PASS  62 worker threads, mutex-protected counter
-Total: 19, passed: 19, failed: 0
-PASS  (safe) sync counter -t 1 -n 100000: actual == expected
-PASS  (safe) sync counter -t 2 -n 50000: actual == expected
-PASS  (safe) sync counter -t 4 -n 25000: actual == expected
-PASS  (safe) sync counter -t 8 -n 12500: actual == expected
-PASS  (safe) sync counter -t 16 -n 6250: actual == expected
-PASS  (safe) sync counter -t 32 -n 3125: actual == expected
-PASS  (safe) sync counter -t 62 -n 2000: actual == expected
-PASS  (error) sync counter -t 0: expects [Invalid thread count (must be 1-62)]
-PASS  (error) sync counter -t 63: expects [Invalid thread count (must be 1-62)]
-PASS  (error) sync counter -t -4: expects [Invalid thread count (must be 1-62)]
-PASS  (error) sync counter -t abc: expects [Invalid thread count (must be 1-62)]
-PASS  (error) sync counter -t 2.5: expects [Invalid thread count (must be 1-62)]
-PASS  (error) sync counter -n 0: expects [Invalid increment count (must be 1-2147483647)]
-PASS  (error) sync counter -n -1: expects [Invalid increment count (must be 1-2147483647)]
-PASS  (error) sync counter -n 1e6: expects [Invalid increment count (must be 1-2147483647)]
-PASS  (error) sync counter -n 2147483648: expects [Invalid increment count (must be 1-2147483647)]
-PASS  (error) sync counter -t 62 -n 1612904: expects [Too many increments: threads x increments must not exceed 100000000]
-PASS  (error) sync counter -t 2 -n 2147483647: expects [Too many increments: threads x increments must not exceed 100000000]
-PASS  (error) sync counter --mode atomic: expects [Unknown counter mode (use safe or unsafe)]
-PASS  (error) sync: expects [Usage: *]
-PASS  (error) sync bogus: expects [Usage: *]
-PASS  (error) sync counter extra: expects [Usage: *]
-PASS  (error) sync counter --bogus: expects [Usage: *]
-PASS  (error) sync counter -t: expects [Usage: *]
-PASS  (error) sync counter -n: expects [Usage: *]
-PASS  (error) sync counter --mode: expects [Usage: *]
-PASS  (error) no command: one usage line listing sched and sync
-Total: 27, passed: 27, failed: 0
+1) Clean suite (mutex mode only, --unsafe is never run here): make tsan, race lines
+--------------------------------------------------------------------------------------
+(suite exit status 0)
+PASS  (race) -t 1 -n 100000 (mutex): actual == expected
+PASS  (race) -t 2 -n 50000 (mutex): actual == expected
+PASS  (race) -t 4 -n 25000 (mutex): actual == expected
+PASS  (race) -t 8 -n 12500 (mutex): actual == expected
+PASS  (race) -t 16 -n 6250 (mutex): actual == expected
+PASS  (race) -t 32 -n 3125 (mutex): actual == expected
+PASS  (race) -t 62 -n 2000 (mutex): actual == expected
+PASS  (race) -n 1 -t 1: options in any order, singular wording
+Total: 124, passed: 124, failed: 0
 
-2) Controlled experiment, separate from the clean suite: make tsan-race
------------------------------------------------------------------------
-PASS  control: sync counter --mode safe -t 4 -n 2000 has no TSan report
-PASS  experiment: sync counter --mode unsafe -t 4 -n 2000 is reported as a data race
+2) Controlled experiment: make tsan-race
+----------------------------------------
+PASS  control: sync race -t 4 -n 2000 (mutex) has no TSan report
+PASS  experiment: sync race -t 4 -n 2000 --unsafe is reported as a data race
       SUMMARY: ThreadSanitizer: data race src/sync/counter.c:127 in counter_worker
-Total: 2, passed: 2, failed: 0
+PASS  philo --strategy ordered: no TSan report (no lock-order cycle, no data race)
+PASS  philo --strategy waiter: no TSan report (no lock-order cycle, no data race)
+Total: 4, passed: 4, failed: 0
+(exit status 0)
 
-3) Full TSan report for the unsafe mode
----------------------------------------
-Command: TSAN_OPTIONS=halt_on_error=1:exitcode=66 setarch $(uname -m) -R build/minios-tsan sync counter --mode unsafe -t 4 -n 2000
-==================
-WARNING: ThreadSanitizer: data race (pid=15444)
-  Read of size 8 at 0x723000000038 by thread T1:
-    #0 counter_worker src/sync/counter.c:127 (minios-tsan+0x6e68) (BuildId: fcbc1efd77c73ae4e6dba4a8e05651c550cbdec9)
+3) The TSan report for --unsafe (first report, complete)
+--------------------------------------------------------
+$ build/minios-tsan sync race -t 4 -n 2000 --unsafe
+(exit status 66)
+WARNING: ThreadSanitizer: data race (pid=54043)
+  Read of size 8 at 0x723000000038 by thread T2:
+    #0 counter_worker src/sync/counter.c:127 (minios-tsan+0x96cf) (BuildId: dc999e11c69d9a6ee3dcab3df398feaa781a14ad)
 
-  Previous write of size 8 at 0x723000000038 by thread T3:
-    #0 counter_worker src/sync/counter.c:128 (minios-tsan+0x6e78) (BuildId: fcbc1efd77c73ae4e6dba4a8e05651c550cbdec9)
+  Previous write of size 8 at 0x723000000038 by thread T4:
+    #0 counter_worker src/sync/counter.c:128 (minios-tsan+0x96df) (BuildId: dc999e11c69d9a6ee3dcab3df398feaa781a14ad)
 
   Location is heap block of size 184 at 0x723000000000 allocated by main thread:
-    #0 calloc ../../../../src/libsanitizer/tsan/tsan_interceptors_posix.cpp:685 (libtsan.so.2+0x54d0d) (BuildId: 2a13a7710e361d06f7babbea53065ca2be93f738)
-    #1 counter_run src/sync/counter.c:177 (minios-tsan+0x6fff) (BuildId: fcbc1efd77c73ae4e6dba4a8e05651c550cbdec9)
-    #2 counter_command src/sync/cli.c:75 (minios-tsan+0x68ea) (BuildId: fcbc1efd77c73ae4e6dba4a8e05651c550cbdec9)
-    #3 sync_command src/sync/cli.c:110 (minios-tsan+0x68ea)
-    #4 main src/main.c:32 (minios-tsan+0x2918) (BuildId: fcbc1efd77c73ae4e6dba4a8e05651c550cbdec9)
+    #0 calloc ../../../../src/libsanitizer/tsan/tsan_interceptors_posix.cpp:685 (libtsan.so.2+0x54d0d) (BuildId: 5fc0f2e673f5b4be0aad3d8655c5e64df1182c0e)
+    #1 counter_run src/sync/counter.c:177 (minios-tsan+0x9866) (BuildId: dc999e11c69d9a6ee3dcab3df398feaa781a14ad)
+    #2 race_command src/sync/cli.c:94 (minios-tsan+0x9181) (BuildId: dc999e11c69d9a6ee3dcab3df398feaa781a14ad)
+    #3 sync_command src/sync/cli.c:597 (minios-tsan+0x9181)
+    #4 main src/main.c:36 (minios-tsan+0x2a7b) (BuildId: dc999e11c69d9a6ee3dcab3df398feaa781a14ad)
 
-  Thread T1 (tid=15446, running) created by main thread at:
-    #0 pthread_create ../../../../src/libsanitizer/tsan/tsan_interceptors_posix.cpp:1022 (libtsan.so.2+0x5ac1a) (BuildId: 2a13a7710e361d06f7babbea53065ca2be93f738)
-    #1 counter_run src/sync/counter.c:218 (minios-tsan+0x7117) (BuildId: fcbc1efd77c73ae4e6dba4a8e05651c550cbdec9)
-    #2 counter_command src/sync/cli.c:75 (minios-tsan+0x68ea) (BuildId: fcbc1efd77c73ae4e6dba4a8e05651c550cbdec9)
-    #3 sync_command src/sync/cli.c:110 (minios-tsan+0x68ea)
-    #4 main src/main.c:32 (minios-tsan+0x2918) (BuildId: fcbc1efd77c73ae4e6dba4a8e05651c550cbdec9)
+  Thread T2 (tid=54046, running) created by main thread at:
+    #0 pthread_create ../../../../src/libsanitizer/tsan/tsan_interceptors_posix.cpp:1022 (libtsan.so.2+0x5ac1a) (BuildId: 5fc0f2e673f5b4be0aad3d8655c5e64df1182c0e)
+    #1 counter_run src/sync/counter.c:218 (minios-tsan+0x997e) (BuildId: dc999e11c69d9a6ee3dcab3df398feaa781a14ad)
+    #2 race_command src/sync/cli.c:94 (minios-tsan+0x9181) (BuildId: dc999e11c69d9a6ee3dcab3df398feaa781a14ad)
+    #3 sync_command src/sync/cli.c:597 (minios-tsan+0x9181)
+    #4 main src/main.c:36 (minios-tsan+0x2a7b) (BuildId: dc999e11c69d9a6ee3dcab3df398feaa781a14ad)
 
-  Thread T3 (tid=15448, finished) created by main thread at:
-    #0 pthread_create ../../../../src/libsanitizer/tsan/tsan_interceptors_posix.cpp:1022 (libtsan.so.2+0x5ac1a) (BuildId: 2a13a7710e361d06f7babbea53065ca2be93f738)
-    #1 counter_run src/sync/counter.c:218 (minios-tsan+0x7117) (BuildId: fcbc1efd77c73ae4e6dba4a8e05651c550cbdec9)
-    #2 counter_command src/sync/cli.c:75 (minios-tsan+0x68ea) (BuildId: fcbc1efd77c73ae4e6dba4a8e05651c550cbdec9)
-    #3 sync_command src/sync/cli.c:110 (minios-tsan+0x68ea)
-    #4 main src/main.c:32 (minios-tsan+0x2918) (BuildId: fcbc1efd77c73ae4e6dba4a8e05651c550cbdec9)
+  Thread T4 (tid=54048, finished) created by main thread at:
+    #0 pthread_create ../../../../src/libsanitizer/tsan/tsan_interceptors_posix.cpp:1022 (libtsan.so.2+0x5ac1a) (BuildId: 5fc0f2e673f5b4be0aad3d8655c5e64df1182c0e)
+    #1 counter_run src/sync/counter.c:218 (minios-tsan+0x997e) (BuildId: dc999e11c69d9a6ee3dcab3df398feaa781a14ad)
+    #2 race_command src/sync/cli.c:94 (minios-tsan+0x9181) (BuildId: dc999e11c69d9a6ee3dcab3df398feaa781a14ad)
+    #3 sync_command src/sync/cli.c:597 (minios-tsan+0x9181)
+    #4 main src/main.c:36 (minios-tsan+0x2a7b) (BuildId: dc999e11c69d9a6ee3dcab3df398feaa781a14ad)
 
 SUMMARY: ThreadSanitizer: data race src/sync/counter.c:127 in counter_worker
 ==================
-(exit status 66)
+SUMMARY: ThreadSanitizer: data race src/sync/counter.c:127 in counter_worker

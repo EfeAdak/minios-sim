@@ -134,9 +134,9 @@ static void *counter_worker(void *arg) {
 
 static void set_error(char *error, size_t size, const char *what, int code) {
     if (code != 0)
-        snprintf(error, size, "counter: %s: %s", what, strerror(code));
+        snprintf(error, size, "race: %s: %s", what, strerror(code));
     else
-        snprintf(error, size, "counter: %s", what);
+        snprintf(error, size, "race: %s", what);
 }
 
 // Opens (state 1) or aborts (state -1) the start gate.
@@ -268,7 +268,7 @@ join:
             status = -1;
         } else if (atomic_load(&s->timed_out)) {
             snprintf(error, error_size,
-                     "counter: time limit exceeded (%d ms)",
+                     "race: time limit exceeded (%d ms)",
                      SYNC_TIME_LIMIT_MS);
             status = -1;
         } else if (end < 0) {

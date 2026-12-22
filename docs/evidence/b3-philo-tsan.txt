@@ -1,0 +1,110 @@
+B3 dining philosophers: ThreadSanitizer evidence
+================================================
+Date:      2026-12-22 13:04 +0300
+Commit:    3ff05e2 + uncommitted Module B compliance changes
+System:    Ubuntu 24.04.1 LTS, WSL2 kernel 6.6.87.2-microsoft-standard-WSL2, 20 logical CPUs
+Compiler:  gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+Build:     -g -O1 -fsanitize=thread; launched with setarch x86_64 -R (WSL2 start-up workaround,
+           see README); TSAN_OPTIONS=halt_on_error=1:exitcode=66 only. Every TSan check is on,
+           including the lock-order (potential deadlock) detector. No suppressions.
+
+1) Clean suite (ordered and waiter; naive is never run under TSan): make tsan, philo lines
+------------------------------------------------------------------------------------------
+PASS  (philo) --strategy ordered -n 5 -m 3 --seed 1: five philosophers [OK meals=15 max_eating=2]
+PASS  (philo) --strategy ordered -n 2 -m 1 --seed 2: smallest table [OK meals=2 max_eating=1]
+PASS  (philo) --strategy ordered -n 7 -m 10 --seed 3: odd table, more meals [OK meals=70 max_eating=3]
+PASS  (philo) --strategy ordered -n 62 -m 5 --seed 4: 62 philosophers + watchdog + main = 64 threads [OK meals=310 max_eating=23]
+PASS  (philo) --strategy waiter -n 5 -m 3 --seed 1: N-1 = 4 seats; left fork first, P4 takes fork 4 then fork 0 [OK meals=15 max_eating=2 max_seated=4]
+PASS  (philo) --strategy waiter -n 2 -m 5 --seed 2: one seat: strictly in turn [OK meals=10 max_eating=1 max_seated=1]
+PASS  (philo) --strategy waiter -n 9 -m 4 --seed 3: odd table [OK meals=36 max_eating=4 max_seated=8]
+PASS  (philo) --strategy waiter -n 62 -m 5 --seed 4: 62 philosophers, 61 seats [OK meals=310 max_eating=24 max_seated=51]
+PASS  (philo) --strategy waiter -m 2 -n 4: options in any order, default seed 1 [OK meals=8 max_eating=2 max_seated=3]
+PASS  (philo) seed reproducibility: seed 11 twice gives identical think durations, seed 12 different
+Total: 124, passed: 124, failed: 0
+
+2) Repeated runs under TSan (5 each; exit 66 would mean a TSan report)
+----------------------------------------------------------------------
+  sync philo -n 5 -m 10 --strategy ordered --seed 1..5: exit statuses: 0 0 0 0 0 (runs with a TSan report: 0)
+  sync philo -n 5 -m 10 --strategy waiter --seed 1..5: exit statuses: 0 0 0 0 0 (runs with a TSan report: 0)
+  sync philo -n 2 -m 10 --strategy waiter --seed 1..5: exit statuses: 0 0 0 0 0 (runs with a TSan report: 0)
+  sync philo -n 9 -m 5 --strategy waiter --seed 1..5: exit statuses: 0 0 0 0 0 (runs with a TSan report: 0)
+
+3) Why the waiter's forks are csem_t semaphores: the same N-1 waiter with MUTEX forks
+-------------------------------------------------------------------------------------
+A standalone program (not part of the build), compiled with the same TSan flags:
+N = 5 philosophers, at most N-1 seated (a counting semaphore from a mutex + condition
+variable), each fork a pthread mutex, left fork then right fork, 20 meals each.
+It never deadlocks (it finishes), but its fork lock order is cyclic, and TSan's
+lock-order detector, which cannot see the seat limit, reports it:
+
+---- source ----
+// Experiment (not part of the repository): the N-1 "waiter" strategy with
+// pthread-mutex forks, left fork then right fork. Deadlock-free because at
+// most N-1 philosophers are admitted, but the fork lock order is cyclic.
+// Question: does ThreadSanitizer's lock-order detector report it?
+#define _POSIX_C_SOURCE 200809L
+#include <pthread.h>
+#include <stdio.h>
+#include <time.h>
+
+#define N 5
+#define MEALS 20
+
+static pthread_mutex_t fork_lock[N];
+static pthread_mutex_t seat_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t seat_cond = PTHREAD_COND_INITIALIZER;
+static int seats = N - 1;   // counting semaphore from a mutex + condvar
+
+static void sit(void) {
+    pthread_mutex_lock(&seat_lock);
+    while (seats == 0)
+        pthread_cond_wait(&seat_cond, &seat_lock);
+    --seats;
+    pthread_mutex_unlock(&seat_lock);
+}
+
+static void stand(void) {
+    pthread_mutex_lock(&seat_lock);
+    ++seats;
+    pthread_cond_signal(&seat_cond);
+    pthread_mutex_unlock(&seat_lock);
+}
+
+static void *philosopher(void *arg) {
+    int p = (int)(long)arg;
+    struct timespec ms = { 0, 1000000 };
+
+    for (int m = 0; m < MEALS; ++m) {
+        sit();
+        pthread_mutex_lock(&fork_lock[p]);             // left
+        pthread_mutex_lock(&fork_lock[(p + 1) % N]);   // right
+        nanosleep(&ms, NULL);
+        pthread_mutex_unlock(&fork_lock[(p + 1) % N]);
+        pthread_mutex_unlock(&fork_lock[p]);
+        stand();
+    }
+    return NULL;
+}
+
+int main(void) {
+    pthread_t t[N];
+
+    for (int i = 0; i < N; ++i)
+        pthread_mutex_init(&fork_lock[i], NULL);
+    for (long i = 0; i < N; ++i)
+        pthread_create(&t[i], NULL, philosopher, (void *)i);
+    for (int i = 0; i < N; ++i)
+        pthread_join(t[i], NULL);
+    printf("all %d philosophers ate %d meals (no deadlock)\n", N, MEALS);
+    return 0;
+}
+---- run ----
+$ gcc -std=c11 -Wall -Wextra -pthread -g -O1 -fsanitize=thread mutex_waiter.c -o mw && ./mw
+(exit status 66)
+all 5 philosophers ate 20 meals (no deadlock)
+WARNING: ThreadSanitizer: lock-order-inversion (potential deadlock) (pid=54568)
+  Cycle in lock order graph: M0 (0x5555555580c0) => M1 (0x5555555580e8) => M2 (0x555555558110) => M3 (0x555555558138) => M4 (0x555555558160) => M0
+SUMMARY: ThreadSanitizer: lock-order-inversion (potential deadlock) mutex_waiter.c:40 in philosopher
+
+The project's waiter (csem_t forks, same left-then-right order) under the same TSan build:
+  exit 0, TSan report lines: 0, Result: VERIFIED

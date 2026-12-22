@@ -1,10 +1,10 @@
-// `minios sync ...` option parsing and output.
-//
-// PROVISIONAL syntax (course §5 not available yet):
-//   minios sync counter [--mode safe|unsafe] [-t threads] [-n increments]
-//   minios sync prodcons [-p producers] [-c consumers] [-b buffer-size] [-n items]
-//   minios sync philosophers [--mode naive|ordered|waiter] [-n philosophers] [-m meals]
-//   minios sync barber [-c customers] [-s chairs] [--seed n] [-w arrival-window-ms] [-t haircut-ms]
+// `minios sync ...` option parsing and output (course specification §5):
+//   minios sync race -t THREADS -n INCREMENTS [--unsafe]
+//   minios sync pc -p PRODUCERS -c CONSUMERS -b BUFFER -n ITEMS [--seed S]
+//   minios sync philo -n PHILOSOPHERS -m MEALS --strategy naive|ordered|waiter [--seed S]
+//   minios sync barber -c CHAIRS -n CUSTOMERS [--seed S]
+//   minios sync rw | smokers      not assigned to us: "not implemented"
+// Options may come in any order; the ones without brackets are required.
 // Only this file knows the syntax and the output layout.
 
 #include "sync.h"
@@ -20,50 +20,64 @@ static int usage_of(const char *program, const char *text) {
     return 1;
 }
 
-static int counter_command(int argc, char *argv[]) {
+// Parses the value after option argv[*i] into *out (min..max) and marks
+// the option as given. Returns 0, 1 after printing "<what> (must be
+// min-max)" (invalid value), or 2 when the value is missing (the caller
+// prints the usage line).
+static int option_value(int argc, char *argv[], int *i, int min, int max,
+                        int *out, int *given, const char *what) {
+    if (++*i >= argc)
+        return 2;
+
+    if (util_parse_int(argv[*i], min, max, out) != 0) {
+        fprintf(stderr, "%s (must be %d-%d)\n", what, min, max);
+        return 1;
+    }
+
+    *given = 1;
+    return 0;
+}
+
+static int write_error(void) {
+    if (fflush(stdout) != 0 || ferror(stdout)) {
+        fprintf(stderr, "Error writing output\n");
+        return 1;
+    }
+
+    return 0;
+}
+
+// ---- B1: race -------------------------------------------------------------
+
+static int race_command(int argc, char *argv[]) {
     CounterMode mode = COUNTER_SAFE;
-    int threads = COUNTER_DEFAULT_THREADS;
-    int increments = COUNTER_DEFAULT_INCREMENTS;
+    int threads = 0, increments = 0;
+    int have_threads = 0, have_increments = 0;
 
     for (int i = 3; i < argc; ++i) {
-        if (strcmp(argv[i], "--mode") == 0) {
-            if (++i >= argc)
-                return usage_of(argv[0], SYNC_COUNTER_USAGE);
+        int rc;
 
-            if (strcmp(argv[i], "safe") == 0)
-                mode = COUNTER_SAFE;
-            else if (strcmp(argv[i], "unsafe") == 0)
-                mode = COUNTER_UNSAFE;
-            else {
-                fprintf(stderr, "Unknown counter mode (use safe or unsafe)\n");
-                return 1;
-            }
-
+        if (strcmp(argv[i], "--unsafe") == 0) {
+            mode = COUNTER_UNSAFE;
+            continue;
         } else if (strcmp(argv[i], "-t") == 0) {
-            if (++i >= argc)
-                return usage_of(argv[0], SYNC_COUNTER_USAGE);
-
-            if (util_parse_int(argv[i], 1, MINIOS_MAX_WORKER_THREADS,
-                               &threads) != 0) {
-                fprintf(stderr, "Invalid thread count (must be 1-%d)\n",
-                        MINIOS_MAX_WORKER_THREADS);
-                return 1;
-            }
-
+            rc = option_value(argc, argv, &i, 1, MINIOS_MAX_WORKER_THREADS,
+                              &threads, &have_threads, "Invalid thread count");
         } else if (strcmp(argv[i], "-n") == 0) {
-            if (++i >= argc)
-                return usage_of(argv[0], SYNC_COUNTER_USAGE);
-
-            if (util_parse_int(argv[i], 1, INT_MAX, &increments) != 0) {
-                fprintf(stderr, "Invalid increment count (must be 1-%d)\n",
-                        INT_MAX);
-                return 1;
-            }
-
+            rc = option_value(argc, argv, &i, 1, INT_MAX, &increments,
+                              &have_increments, "Invalid increment count");
         } else {
-            return usage_of(argv[0], SYNC_COUNTER_USAGE);
+            rc = 2;
         }
+
+        if (rc == 1)
+            return 1;
+        if (rc == 2)
+            return usage_of(argv[0], SYNC_RACE_USAGE);
     }
+
+    if (!have_threads || !have_increments)
+        return usage_of(argv[0], SYNC_RACE_USAGE);
 
     // Checked here, after all options, because the limit applies to the
     // product. Both factors are at most INT_MAX, so the product fits.
@@ -85,88 +99,64 @@ static int counter_command(int argc, char *argv[]) {
 
     long long lost = result.expected - result.actual;
 
-    printf("Shared counter (%s)\n", mode == COUNTER_SAFE
-           ? "safe: pthread mutex" : "unsafe: no synchronization");
-    printf("Threads: %d\n", threads);
-    printf("Increments per thread: %d\n", increments);
-    printf("Expected count: %lld\n", result.expected);
-    printf("Actual count: %lld\n", result.actual);
-    printf("Lost updates: %lld\n", lost);
+    printf("Race condition (%s): %d thread%s x %d increment%s\n",
+           mode == COUNTER_SAFE ? "mutex" : "unsafe: no lock",
+           threads, threads == 1 ? "" : "s", increments,
+           increments == 1 ? "" : "s");
+    printf("Expected total: %lld\n", result.expected);
+    printf("Actual total: %lld\n", result.actual);
+    printf("Lost increments: %lld\n", lost);
     printf("Elapsed time: %.3f ms\n", result.elapsed_ns / 1e6);
-    printf("Result: %s\n", lost == 0 ? "CORRECT" : "LOST UPDATES");
+    printf("Result: %s\n", lost == 0 ? "CORRECT" : "LOST INCREMENTS");
 
-    if (fflush(stdout) != 0 || ferror(stdout)) {
-        fprintf(stderr, "Error writing output\n");
+    if (write_error())
         return 1;
-    }
 
-    // A mutex-protected run can never lose an update; if it does, the
+    // A mutex-protected run can never lose an increment; if it does, the
     // implementation is broken and the run must not count as a success.
     if (mode == COUNTER_SAFE && lost != 0) {
-        fprintf(stderr, "counter: safe mode lost updates\n");
+        fprintf(stderr, "race: mutex mode lost increments\n");
         return 1;
     }
 
     return 0;
 }
 
-// Parses the value after option argv[*i] into *out (min..max). Returns 0,
-// 1 after printing `message` (invalid value), or 2 when the value is
-// missing (the caller prints the usage line).
-static int option_value(int argc, char *argv[], int *i, int min, int max,
-                        int *out, const char *message) {
-    if (++*i >= argc)
-        return 2;
+// ---- B2: pc ---------------------------------------------------------------
 
-    if (util_parse_int(argv[*i], min, max, out) != 0) {
-        fprintf(stderr, "%s\n", message);
-        return 1;
-    }
-
-    return 0;
-}
-
-static int prodcons_command(int argc, char *argv[]) {
-    ProdConsConfig config = {
-        PRODCONS_DEFAULT_PRODUCERS, PRODCONS_DEFAULT_CONSUMERS,
-        PRODCONS_DEFAULT_BUFFER, PRODCONS_DEFAULT_ITEMS
-    };
-    char message[96];
+static int pc_command(int argc, char *argv[]) {
+    ProdConsConfig config = { 0, 0, 0, 0, SYNC_DEFAULT_SEED };
+    int have_p = 0, have_c = 0, have_b = 0, have_n = 0, have_seed = 0;
 
     for (int i = 3; i < argc; ++i) {
         int rc;
 
-        if (strcmp(argv[i], "-p") == 0) {
-            snprintf(message, sizeof message,
-                     "Invalid producer count (must be 1-%d)",
-                     MINIOS_MAX_WORKER_THREADS - 1);
+        if (strcmp(argv[i], "-p") == 0)
             rc = option_value(argc, argv, &i, 1, MINIOS_MAX_WORKER_THREADS - 1,
-                              &config.producers, message);
-        } else if (strcmp(argv[i], "-c") == 0) {
-            snprintf(message, sizeof message,
-                     "Invalid consumer count (must be 1-%d)",
-                     MINIOS_MAX_WORKER_THREADS - 1);
+                              &config.producers, &have_p, "Invalid producer count");
+        else if (strcmp(argv[i], "-c") == 0)
             rc = option_value(argc, argv, &i, 1, MINIOS_MAX_WORKER_THREADS - 1,
-                              &config.consumers, message);
-        } else if (strcmp(argv[i], "-b") == 0) {
-            snprintf(message, sizeof message,
-                     "Invalid buffer size (must be 1-%d)", PRODCONS_MAX_BUFFER);
+                              &config.consumers, &have_c, "Invalid consumer count");
+        else if (strcmp(argv[i], "-b") == 0)
             rc = option_value(argc, argv, &i, 1, PRODCONS_MAX_BUFFER,
-                              &config.buffer_size, message);
-        } else if (strcmp(argv[i], "-n") == 0) {
-            snprintf(message, sizeof message,
-                     "Invalid item count (must be 1-%d)", PRODCONS_MAX_ITEMS);
+                              &config.buffer_size, &have_b, "Invalid buffer size");
+        else if (strcmp(argv[i], "-n") == 0)
             rc = option_value(argc, argv, &i, 1, PRODCONS_MAX_ITEMS,
-                              &config.items, message);
-        } else {
+                              &config.items, &have_n, "Invalid item count");
+        else if (strcmp(argv[i], "--seed") == 0)
+            rc = option_value(argc, argv, &i, 0, INT_MAX, &config.seed,
+                              &have_seed, "Invalid seed");
+        else
             rc = 2;
-        }
 
         if (rc == 1)
             return 1;
         if (rc == 2)
-            return usage_of(argv[0], SYNC_PRODCONS_USAGE);
+            return usage_of(argv[0], SYNC_PC_USAGE);
     }
+
+    if (!have_p || !have_c || !have_b || !have_n)
+        return usage_of(argv[0], SYNC_PC_USAGE);
 
     // Thread budget: main + producers + consumers (+ watchdog reserve).
     if (config.producers + config.consumers > MINIOS_MAX_WORKER_THREADS) {
@@ -188,19 +178,22 @@ static int prodcons_command(int argc, char *argv[]) {
     int size = config.buffer_size;
     unsigned long long id_sum = (unsigned long long)n * (n + 1) / 2;
 
-    printf("Producer-consumer: %d producer%s, %d consumer%s, buffer size %d, %d item%s\n",
+    printf("Bounded buffer: %d producer%s, %d consumer%s, buffer size %d, "
+           "%d item%s, seed %d\n",
            config.producers, config.producers == 1 ? "" : "s",
            config.consumers, config.consumers == 1 ? "" : "s",
-           size, n, n == 1 ? "" : "s");
-    printf("Events (buffer order):\n");
+           size, n, n == 1 ? "" : "s", config.seed);
 
+    // One line per buffer operation, in buffer order, seconds since start:
+    //   [0.0123] P2 put item 17 (count=3/5)
+    //   [0.0131] C1 got item 17 (count=2/5)
     for (size_t i = 0; i < r.event_count; ++i) {
         const ProdConsEvent *e = &r.events[i];
         int put = e->type == PRODCONS_PUT;
 
-        printf("%6zu %-4s %c%-3d item=%d slot=%d count=%d/%d\n", i + 1,
-               put ? "PUT" : "TAKE", put ? 'P' : 'C', e->thread, e->item,
-               e->slot, e->count, size);
+        printf("[%.4f] %c%d %s item %d (count=%d/%d)\n", e->time_ns / 1e9,
+               put ? 'P' : 'C', e->thread, put ? "put" : "got", e->item,
+               e->count, size);
     }
 
     printf("Produced: %lld items, checksum %llu\n", r.produced,
@@ -214,6 +207,15 @@ static int prodcons_command(int argc, char *argv[]) {
     printf("\nPer consumer:");
     for (int i = 0; i < config.consumers; ++i)
         printf(" C%d=%d", i + 1, r.per_consumer[i]);
+    printf("\n");
+
+    // Fixed by the seed (and the quotas), whatever the interleaving.
+    printf("Seeded sleeps (us, 0-%d before each operation):",
+           PRODCONS_MAX_SLEEP_US);
+    for (int i = 0; i < config.producers + config.consumers; ++i)
+        printf(" %c%d=%lld", i < config.producers ? 'P' : 'C',
+               i < config.producers ? i + 1 : i - config.producers + 1,
+               r.slept_us[i]);
     printf("\n");
 
     // The run itself already aborted on any FIFO or invariant violation,
@@ -240,44 +242,42 @@ static int prodcons_command(int argc, char *argv[]) {
 
     prodcons_free_result(&r);
 
-    if (fflush(stdout) != 0 || ferror(stdout)) {
-        fprintf(stderr, "Error writing output\n");
+    if (write_error())
         return 1;
-    }
 
     if (!verified) {
-        fprintf(stderr, "prodcons: verification failed\n");
+        fprintf(stderr, "pc: verification failed\n");
         return 1;
     }
 
     return 0;
 }
 
+// ---- B3: philo ------------------------------------------------------------
+
 static const char *phil_mode_name(PhilMode mode) {
     return mode == PHIL_NAIVE ? "naive" : mode == PHIL_ORDERED ? "ordered"
                                                                : "waiter";
 }
 
-// ASK, GRANT and RETURN (waiter mode) name both forks: left and right.
 static void print_phil_event(size_t index, const PhilEvent *e, int n) {
     static const char *names[] = {
-        "THINK", "HUNGRY", "ASK", "GRANT", "WAIT", "TAKE", "EAT",
-        "RELEASE", "RETURN", "DONE"
+        "THINK", "HUNGRY", "ASK", "SEATED", "WAIT", "TAKE", "EAT",
+        "RELEASE", "LEAVE", "DONE"
     };
     static const char *keys[] = {
-        NULL, "meal", NULL, NULL, "fork", "fork", "meal", "fork", NULL, "meals"
+        "ms", "meal", NULL, "seated", "fork", "fork", "meal", "fork",
+        "seated", "meals"
     };
 
     printf("%6zu %10.3f ms P%-2d ", index, e->time_ns / 1e6, e->philosopher);
 
-    if (e->type == PHIL_EV_ASK || e->type == PHIL_EV_GRANT ||
-        e->type == PHIL_EV_RETURN)
-        printf("%-7s forks=%d,%d\n", names[e->type], e->value,
-               (e->value + 1) % n);
-    else if (keys[e->type] != NULL)
-        printf("%-7s %s=%d\n", names[e->type], keys[e->type], e->value);
+    if (e->type == PHIL_EV_SEATED || e->type == PHIL_EV_LEAVE)
+        printf("%-7s seated=%d/%d\n", names[e->type], e->value, n - 1);
+    else if (e->type == PHIL_EV_ASK)
+        printf("%-7s seat\n", names[e->type]);
     else
-        printf("%s\n", names[e->type]);
+        printf("%-7s %s=%d\n", names[e->type], keys[e->type], e->value);
 }
 
 // "holds fork 3" / "holds forks 1 and 2" / "holds no fork".
@@ -303,18 +303,16 @@ static void exit_blocked(int status) {
     _Exit(status);
 }
 
-static int philosophers_command(int argc, char *argv[]) {
-    PhilConfig config = {
-        PHIL_ORDERED, PHIL_DEFAULT_PHILOSOPHERS, PHIL_DEFAULT_MEALS
-    };
-    char message[96];
+static int philo_command(int argc, char *argv[]) {
+    PhilConfig config = { PHIL_NAIVE, 0, 0, SYNC_DEFAULT_SEED };
+    int have_n = 0, have_m = 0, have_strategy = 0, have_seed = 0;
 
     for (int i = 3; i < argc; ++i) {
         int rc;
 
-        if (strcmp(argv[i], "--mode") == 0) {
+        if (strcmp(argv[i], "--strategy") == 0) {
             if (++i >= argc)
-                return usage_of(argv[0], SYNC_PHILOSOPHERS_USAGE);
+                return usage_of(argv[0], SYNC_PHILO_USAGE);
 
             if (strcmp(argv[i], "naive") == 0)
                 config.mode = PHIL_NAIVE;
@@ -323,23 +321,22 @@ static int philosophers_command(int argc, char *argv[]) {
             else if (strcmp(argv[i], "waiter") == 0)
                 config.mode = PHIL_WAITER;
             else {
-                fprintf(stderr,
-                        "Unknown philosophers mode (use naive, ordered or waiter)\n");
+                fprintf(stderr, "Unknown strategy (use naive, ordered or waiter)\n");
                 return 1;
             }
+
+            have_strategy = 1;
             continue;
         } else if (strcmp(argv[i], "-n") == 0) {
-            snprintf(message, sizeof message,
-                     "Invalid philosopher count (must be %d-%d)",
-                     PHIL_MIN_PHILOSOPHERS, PHIL_MAX_PHILOSOPHERS);
             rc = option_value(argc, argv, &i, PHIL_MIN_PHILOSOPHERS,
                               PHIL_MAX_PHILOSOPHERS, &config.philosophers,
-                              message);
+                              &have_n, "Invalid philosopher count");
         } else if (strcmp(argv[i], "-m") == 0) {
-            snprintf(message, sizeof message,
-                     "Invalid meal count (must be 1-%d)", PHIL_MAX_MEALS);
-            rc = option_value(argc, argv, &i, 1, PHIL_MAX_MEALS,
-                              &config.meals, message);
+            rc = option_value(argc, argv, &i, 1, PHIL_MAX_MEALS, &config.meals,
+                              &have_m, "Invalid meal count");
+        } else if (strcmp(argv[i], "--seed") == 0) {
+            rc = option_value(argc, argv, &i, 0, INT_MAX, &config.seed,
+                              &have_seed, "Invalid seed");
         } else {
             rc = 2;
         }
@@ -347,8 +344,11 @@ static int philosophers_command(int argc, char *argv[]) {
         if (rc == 1)
             return 1;
         if (rc == 2)
-            return usage_of(argv[0], SYNC_PHILOSOPHERS_USAGE);
+            return usage_of(argv[0], SYNC_PHILO_USAGE);
     }
+
+    if (!have_n || !have_m || !have_strategy)
+        return usage_of(argv[0], SYNC_PHILO_USAGE);
 
     PhilResult r;
     char error[160];
@@ -364,9 +364,9 @@ static int philosophers_command(int argc, char *argv[]) {
         return 1;
     }
 
-    printf("Dining philosophers (%s): %d philosophers, %d meal%s each\n",
+    printf("Dining philosophers (%s): %d philosophers, %d meal%s each, seed %d\n",
            phil_mode_name(config.mode), n, config.meals,
-           config.meals == 1 ? "" : "s");
+           config.meals == 1 ? "" : "s", config.seed);
     printf("Events:\n");
 
     for (size_t i = 0; i < r.event_count; ++i)
@@ -374,7 +374,8 @@ static int philosophers_command(int argc, char *argv[]) {
 
     if (status == 1) {
         // Watchdog report: who holds and who waits for which fork.
-        printf("Watchdog: no progress for %lld ms (CLOCK_MONOTONIC), run stalled\n",
+        printf("DEADLOCK suspected\n");
+        printf("Watchdog: no progress for %lld ms (CLOCK_MONOTONIC)\n",
                r.stalled_ns / 1000000);
 
         for (int p = 0; p < n; ++p) {
@@ -394,7 +395,7 @@ static int philosophers_command(int argc, char *argv[]) {
         printf("Meals eaten before the stall: %lld of %lld\n", r.total_meals,
                (long long)n * config.meals);
         printf("Result: DEADLOCK\n");
-        fprintf(stderr, "philosophers: deadlock detected by the watchdog\n");
+        fprintf(stderr, "philo: deadlock suspected by the watchdog\n");
         exit_blocked(2);
     }
 
@@ -426,8 +427,8 @@ static int philosophers_command(int argc, char *argv[]) {
     printf("Most philosophers eating at once: %d\n", r.max_eating);
 
     if (config.mode == PHIL_WAITER)
-        printf("Most fork pairs granted at once: %d (at most %d)\n",
-               r.max_granted, n / 2);
+        printf("Most philosophers seated at once: %d (at most %d)\n",
+               r.max_seated, n - 1);
 
     printf("Max wait: longest %.3f ms (P%d), shortest %.3f ms (P%d)\n",
            r.max_wait_ns[longest] / 1e6, longest,
@@ -437,18 +438,18 @@ static int philosophers_command(int argc, char *argv[]) {
 
     phil_free_result(&r);
 
-    if (fflush(stdout) != 0 || ferror(stdout)) {
-        fprintf(stderr, "Error writing output\n");
+    if (write_error())
         return 1;
-    }
 
     if (!verified) {
-        fprintf(stderr, "philosophers: verification failed\n");
+        fprintf(stderr, "philo: verification failed\n");
         return 1;
     }
 
     return 0;
 }
+
+// ---- B4: barber -----------------------------------------------------------
 
 static void print_barber_event(size_t index, const BarberEvent *e, int chairs) {
     printf("%6zu %10.3f ms ", index, e->time_ns / 1e6);
@@ -471,55 +472,40 @@ static void print_barber_event(size_t index, const BarberEvent *e, int chairs) {
         break;
     case BARBER_EV_WAKE:   printf("C%-6d WAKE    barber\n", e->customer); break;
     case BARBER_EV_LEAVE:
-        printf("C%-6d LEAVE   waiting=%d/%d\n", e->customer, e->value, chairs);
+        printf("C%-6d LEAVE   waiting=%d/%d turned away\n", e->customer,
+               e->value, chairs);
         break;
     case BARBER_EV_DEPART: printf("C%-6d DEPART  served\n", e->customer); break;
     }
 }
 
 static int barber_command(int argc, char *argv[]) {
-    BarberConfig config = {
-        BARBER_DEFAULT_CUSTOMERS, BARBER_DEFAULT_CHAIRS, BARBER_DEFAULT_SEED,
-        BARBER_DEFAULT_WINDOW_MS, BARBER_DEFAULT_HAIRCUT_MS
-    };
-    char message[96];
+    BarberConfig config = { 0, 0, SYNC_DEFAULT_SEED };
+    int have_c = 0, have_n = 0, have_seed = 0;
 
     for (int i = 3; i < argc; ++i) {
         int rc;
 
-        if (strcmp(argv[i], "-c") == 0) {
-            snprintf(message, sizeof message,
-                     "Invalid customer count (must be 1-%d)", BARBER_MAX_CUSTOMERS);
-            rc = option_value(argc, argv, &i, 1, BARBER_MAX_CUSTOMERS,
-                              &config.customers, message);
-        } else if (strcmp(argv[i], "-s") == 0) {
-            snprintf(message, sizeof message,
-                     "Invalid chair count (must be 1-%d)", BARBER_MAX_CHAIRS);
+        if (strcmp(argv[i], "-c") == 0)
             rc = option_value(argc, argv, &i, 1, BARBER_MAX_CHAIRS,
-                              &config.chairs, message);
-        } else if (strcmp(argv[i], "--seed") == 0) {
-            snprintf(message, sizeof message,
-                     "Invalid seed (must be 0-%d)", INT_MAX);
-            rc = option_value(argc, argv, &i, 0, INT_MAX, &config.seed, message);
-        } else if (strcmp(argv[i], "-w") == 0) {
-            snprintf(message, sizeof message,
-                     "Invalid arrival window (must be 0-%d ms)", BARBER_MAX_WINDOW_MS);
-            rc = option_value(argc, argv, &i, 0, BARBER_MAX_WINDOW_MS,
-                              &config.window_ms, message);
-        } else if (strcmp(argv[i], "-t") == 0) {
-            snprintf(message, sizeof message,
-                     "Invalid haircut time (must be 1-%d ms)", BARBER_MAX_HAIRCUT_MS);
-            rc = option_value(argc, argv, &i, 1, BARBER_MAX_HAIRCUT_MS,
-                              &config.haircut_ms, message);
-        } else {
+                              &config.chairs, &have_c, "Invalid chair count");
+        else if (strcmp(argv[i], "-n") == 0)
+            rc = option_value(argc, argv, &i, 1, BARBER_MAX_CUSTOMERS,
+                              &config.customers, &have_n, "Invalid customer count");
+        else if (strcmp(argv[i], "--seed") == 0)
+            rc = option_value(argc, argv, &i, 0, INT_MAX, &config.seed,
+                              &have_seed, "Invalid seed");
+        else
             rc = 2;
-        }
 
         if (rc == 1)
             return 1;
         if (rc == 2)
             return usage_of(argv[0], SYNC_BARBER_USAGE);
     }
+
+    if (!have_c || !have_n)
+        return usage_of(argv[0], SYNC_BARBER_USAGE);
 
     BarberResult r;
     char error[160];
@@ -530,19 +516,20 @@ static int barber_command(int argc, char *argv[]) {
     }
 
     int n = config.customers;
-    int low = config.haircut_ms / 2 > 0 ? config.haircut_ms / 2 : 1;
 
-    printf("Sleeping barber: %d customer%s, %d waiting chair%s, seed %d, "
-           "arrivals within %d ms, haircuts %d-%d ms\n",
-           n, n == 1 ? "" : "s", config.chairs, config.chairs == 1 ? "" : "s",
-           config.seed, config.window_ms, low, config.haircut_ms);
+    printf("Sleeping barber: %d waiting chair%s, %d customer%s, seed %d, "
+           "arrival gaps %d-%d ms, haircuts %d-%d ms\n",
+           config.chairs, config.chairs == 1 ? "" : "s",
+           n, n == 1 ? "" : "s", config.seed,
+           BARBER_GAP_MIN_MS, BARBER_GAP_MAX_MS,
+           BARBER_HAIRCUT_MIN_MS, BARBER_HAIRCUT_MAX_MS);
     printf("Events:\n");
 
     for (size_t i = 0; i < r.event_count; ++i)
         print_barber_event(i + 1, &r.events[i], config.chairs);
 
     // Verification of the final state: every customer exactly one outcome,
-    // served customers exactly one haircut, customers who left none.
+    // served customers exactly one haircut, customers turned away none.
     int outcomes_ok = r.served + r.left == n;
     int served_seen = 0, left_seen = 0;
 
@@ -560,16 +547,18 @@ static int barber_command(int argc, char *argv[]) {
 
     outcomes_ok = outcomes_ok && served_seen == r.served && left_seen == r.left;
 
-    printf("Customers: %d (served %d, left %d)\n", n, r.served, r.left);
+    printf("Customers: %d (served %d, turned away %d)\n", n, r.served, r.left);
     printf("Served:");
     for (int i = 0; i < n; ++i)
         if (r.outcome[i] == BARBER_SERVED)
             printf(" C%d", i);
-    printf("\nLeft:");
+    printf("\nTurned away:");
     for (int i = 0; i < n; ++i)
         if (r.outcome[i] == BARBER_LEFT)
             printf(" C%d", i);
     printf("\n");
+    printf("Served + turned away = customers: %d + %d = %d\n", r.served,
+           r.left, r.served + r.left);
     printf("Barber: %d haircut%s, one customer in the chair at a time; "
            "slept %d time%s, woken %d time%s by a customer\n",
            r.served, r.served == 1 ? "" : "s", r.sleeps,
@@ -577,7 +566,8 @@ static int barber_command(int argc, char *argv[]) {
     printf("Most customers waiting: %d of %d chairs\n", r.max_waiting,
            config.chairs);
     printf("Invariant checks: %lld passed (waiting <= chairs; one customer in "
-           "the chair; FIFO; one outcome per customer)\n", r.invariant_checks);
+           "the chair; no haircut without a customer; FIFO; one outcome per "
+           "customer)\n", r.invariant_checks);
     printf("Elapsed time: %.3f ms\n", r.elapsed_ns / 1e6);
 
     // The last line is VERIFIED only when every check passed.
@@ -586,10 +576,8 @@ static int barber_command(int argc, char *argv[]) {
 
     barber_free_result(&r);
 
-    if (fflush(stdout) != 0 || ferror(stdout)) {
-        fprintf(stderr, "Error writing output\n");
+    if (write_error())
         return 1;
-    }
 
     if (!outcomes_ok) {
         fprintf(stderr, "barber: verification failed\n");
@@ -599,21 +587,31 @@ static int barber_command(int argc, char *argv[]) {
     return 0;
 }
 
+// ---- dispatch ---------------------------------------------------------------
+
 int sync_command(int argc, char *argv[]) {
-    if (argc >= 3 && strcmp(argv[2], "counter") == 0)
-        return counter_command(argc, argv);
+    if (argc >= 3) {
+        const char *sub = argv[2];
 
-    if (argc >= 3 && strcmp(argv[2], "prodcons") == 0)
-        return prodcons_command(argc, argv);
+        if (strcmp(sub, "race") == 0)
+            return race_command(argc, argv);
+        if (strcmp(sub, "pc") == 0)
+            return pc_command(argc, argv);
+        if (strcmp(sub, "philo") == 0)
+            return philo_command(argc, argv);
+        if (strcmp(sub, "barber") == 0)
+            return barber_command(argc, argv);
 
-    if (argc >= 3 && strcmp(argv[2], "philosophers") == 0)
-        return philosophers_command(argc, argv);
+        // §8 synchronization variants that are not ours (v = 12: barber).
+        if (strcmp(sub, "rw") == 0 || strcmp(sub, "smokers") == 0) {
+            fprintf(stderr, "sync %s: not implemented (assigned synchronization "
+                    "variant: barber)\n", sub);
+            return 1;
+        }
+    }
 
-    if (argc >= 3 && strcmp(argv[2], "barber") == 0)
-        return barber_command(argc, argv);
-
-    fprintf(stderr, "Usage: %s " SYNC_COUNTER_USAGE " | %s "
-            SYNC_PRODCONS_USAGE " | %s " SYNC_PHILOSOPHERS_USAGE " | %s "
-            SYNC_BARBER_USAGE "\n", argv[0], argv[0], argv[0], argv[0]);
+    fprintf(stderr, "Usage: %s " SYNC_RACE_USAGE " | %s " SYNC_PC_USAGE
+            " | %s " SYNC_PHILO_USAGE " | %s " SYNC_BARBER_USAGE "\n",
+            argv[0], argv[0], argv[0], argv[0]);
     return 1;
 }

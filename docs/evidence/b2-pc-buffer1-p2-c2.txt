@@ -1,0 +1,96 @@
+B2 bounded buffer: instructor's required test (buffer size 1, 2 producers, 2 consumers)
+=======================================================================================
+Date:      2026-12-22 13:04 +0300
+Commit:    3ff05e2 + uncommitted Module B compliance changes
+System:    Ubuntu 24.04.1 LTS, WSL2 kernel 6.6.87.2-microsoft-standard-WSL2, 20 logical CPUs
+Compiler:  gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+Build:     make (normal build, no sanitizer)
+
+1) Command and complete output
+------------------------------
+$ ./minios sync pc -p 2 -c 2 -b 1 -n 20 --seed 1
+Bounded buffer: 2 producers, 2 consumers, buffer size 1, 20 items, seed 1
+[0.0002] P2 put item 11 (count=1/1)
+[0.0003] C2 got item 11 (count=0/1)
+[0.0003] P1 put item 1 (count=1/1)
+[0.0004] C1 got item 1 (count=0/1)
+[0.0004] P2 put item 12 (count=1/1)
+[0.0005] C2 got item 12 (count=0/1)
+[0.0005] P1 put item 2 (count=1/1)
+[0.0005] C1 got item 2 (count=0/1)
+[0.0006] P1 put item 3 (count=1/1)
+[0.0006] C1 got item 3 (count=0/1)
+[0.0007] P2 put item 13 (count=1/1)
+[0.0007] C2 got item 13 (count=0/1)
+[0.0007] P1 put item 4 (count=1/1)
+[0.0008] C1 got item 4 (count=0/1)
+[0.0008] P2 put item 14 (count=1/1)
+[0.0009] C1 got item 14 (count=0/1)
+[0.0009] P2 put item 15 (count=1/1)
+[0.0009] C2 got item 15 (count=0/1)
+[0.0010] P1 put item 5 (count=1/1)
+[0.0010] C1 got item 5 (count=0/1)
+[0.0010] P2 put item 16 (count=1/1)
+[0.0010] C2 got item 16 (count=0/1)
+[0.0012] P1 put item 6 (count=1/1)
+[0.0012] C1 got item 6 (count=0/1)
+[0.0012] P2 put item 17 (count=1/1)
+[0.0012] C2 got item 17 (count=0/1)
+[0.0014] P1 put item 7 (count=1/1)
+[0.0014] C2 got item 7 (count=0/1)
+[0.0015] P2 put item 18 (count=1/1)
+[0.0015] C1 got item 18 (count=0/1)
+[0.0016] P1 put item 8 (count=1/1)
+[0.0016] C2 got item 8 (count=0/1)
+[0.0017] P2 put item 19 (count=1/1)
+[0.0018] C1 got item 19 (count=0/1)
+[0.0018] P1 put item 9 (count=1/1)
+[0.0018] C1 got item 9 (count=0/1)
+[0.0019] P1 put item 10 (count=1/1)
+[0.0032] C2 got item 10 (count=0/1)
+[0.0043] P2 put item 20 (count=1/1)
+[0.0043] C2 got item 20 (count=0/1)
+Produced: 20 items, checksum 210
+Consumed: 20 items, checksum 210
+Per producer: P1=10 P2=10
+Per consumer: C1=10 C2=10
+Seeded sleeps (us, 0-200 before each operation): P1=1101 P2=921 C1=753 C2=839
+Exactly once: all 20 item IDs (1-20) put once and taken once
+FIFO: every take returned the oldest item in the buffer
+Invariant checks: 40 passed (0 <= count <= 1, count = puts - takes)
+Max buffer fill: 1/1
+Elapsed time: 4.347 ms
+Result: VERIFIED
+(exit status 0)
+
+2) Exactly once, from the logs alone
+------------------------------------
+Item IDs of all 'put' lines, sorted:
+  1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20
+Item IDs of all 'got' lines, sorted:
+  1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20
+Duplicates among put IDs: 0, among got IDs: 0
+
+3) FIFO: put order and got order side by side
+---------------------------------------------
+  put order: 11 1 12 2 3 13 4 14 15 5 16 6 17 7 18 8 19 9 10 20
+  got order: 11 1 12 2 3 13 4 14 15 5 16 6 17 7 18 8 19 9 10 20
+
+4) Independent log checker (tests/check-prodcons-log.awk)
+---------------------------------------------------------
+OK full=20 empty=20 max=1
+
+5) Three more runs of the required case with 100 items (different seeds), checker results
+-----------------------------------------------------------------------------------------
+  --seed 1: exit 0, OK full=100 empty=100 max=1, 100 put and 100 got lines, Result: VERIFIED
+  --seed 2: exit 0, OK full=100 empty=100 max=1, 100 put and 100 got lines, Result: VERIFIED
+  --seed 3: exit 0, OK full=100 empty=100 max=1, 100 put and 100 got lines, Result: VERIFIED
+
+6) Seed reproducibility: same seed, same sleep durations; the interleaving may differ
+-------------------------------------------------------------------------------------
+  --seed 42: Seeded sleeps (us, 0-200 before each operation): P1=744 P2=1477 P3=1202 C1=1787 C2=1676
+             first 6 operations: P1 put item 1;C1 got item 1;P3 put item 21;P2 put item 11;C2 got item 21;P1 put item 2;
+  --seed 42: Seeded sleeps (us, 0-200 before each operation): P1=744 P2=1477 P3=1202 C1=1787 C2=1676
+             first 6 operations: P1 put item 1;P3 put item 21;C1 got item 1;P2 put item 11;C2 got item 21;P1 put item 2;
+  --seed 43: Seeded sleeps (us, 0-200 before each operation): P1=1084 P2=741 P3=997 C1=1737 C2=1242
+             first 6 operations: P1 put item 1;P3 put item 21;C1 got item 1;P2 put item 11;C2 got item 21;P1 put item 2;

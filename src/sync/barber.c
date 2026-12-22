@@ -14,9 +14,12 @@
 // - After every customer has its final outcome, the main thread sets
 //   `closing` and posts `waiting` once more; the barber wakes, sees an
 //   empty room and terminates.
-// - Seeded sleeps: customer i draws its arrival time and haircut length
-//   from its own PRNG stream util_rand_seed(seed, i); no PRNG state is
-//   shared between threads.
+// - Seeded random arrivals: before any thread starts, the main thread
+//   draws from one stream util_rand_seed(seed, 0), for customer 0, 1, ...
+//   in order, the gap since the previous arrival and the haircut length.
+//   Customer i sleeps until its planned arrival time; the barber sleeps
+//   for the planned haircut. The plan is written before pthread_create, so
+//   no PRNG state is shared and the same seed gives the same plan.
 // - Errors and the time limit close every semaphore, so blocked threads
 //   wake with ECANCELED and all threads can be joined.
 
@@ -47,7 +50,8 @@ typedef struct {
     int *queue;                      // circular FIFO of customer IDs
     int head;
     int count;                       // customers waiting
-    int *haircut_ms;                 // per customer, set before queueing
+    int *arrive_ms;                  // per customer: planned arrival (read-only)
+    int *haircut_ms;                 // per customer: planned haircut (read-only)
     long long *wait_seq;             // per customer: position in WAIT order
     long long waits;                 // WAIT events so far
     long long calls;                 // CALL events so far
@@ -145,13 +149,7 @@ static void *customer(void *arg) {
     Shop *s = a->shop;
     int id = a->id;
     const BarberConfig *c = s->config;
-
-    // Seeded values from this customer's own stream.
-    unsigned long long rng = util_rand_seed((unsigned long long)c->seed,
-                                            (unsigned long long)id);
-    int arrive_ms = util_rand_range(&rng, 0, c->window_ms);
-    int low = c->haircut_ms / 2 > 0 ? c->haircut_ms / 2 : 1;
-    int haircut = util_rand_range(&rng, low, c->haircut_ms);
+    int arrive_ms = s->arrive_ms[id];      // planned by main, read-only
 
     long long wake_at = s->start_ns + arrive_ms * 1000000LL;
     long long now = util_monotonic_ns();
@@ -180,7 +178,6 @@ static void *customer(void *arg) {
 
     s->queue[(s->head + s->count) % c->chairs] = id;
     ++s->count;
-    s->haircut_ms[id] = haircut;
     s->wait_seq[id] = s->waits++;
     log_locked(s, BARBER_EV_WAIT, id, s->count);
     check_locked(s);
@@ -286,6 +283,13 @@ static void *barber(void *arg) {
         log_locked(s, BARBER_EV_CALL, id, s->count);
         check_locked(s);
 
+        // Invariant: no haircut without a customer in the chair, and that
+        // customer is one who took a waiting chair and is still waiting.
+        ++s->invariant_checks;
+
+        if (s->chair != id || s->outcome[id] != BARBER_PENDING || s->wait_seq[id] < 0)
+            fail_locked(s, "invariant violated: haircut without a waiting customer", 0);
+
         int haircut = s->haircut_ms[id];
         log_locked(s, BARBER_EV_START, id, haircut);
         int stopping = s->stop;
@@ -320,9 +324,7 @@ int barber_run(const BarberConfig *config, BarberResult *result,
 
     if (n < 1 || n > BARBER_MAX_CUSTOMERS ||
         config->chairs < 1 || config->chairs > BARBER_MAX_CHAIRS ||
-        config->seed < 0 ||
-        config->window_ms < 0 || config->window_ms > BARBER_MAX_WINDOW_MS ||
-        config->haircut_ms < 1 || config->haircut_ms > BARBER_MAX_HAIRCUT_MS) {
+        config->seed < 0) {
         set_error(error, error_size, "invalid parameters", 0);
         return -1;
     }
@@ -344,15 +346,29 @@ int barber_run(const BarberConfig *config, BarberResult *result,
     s->event_capacity = (size_t)n * EVENTS_PER_CUSTOMER + 2;
     s->done = calloc((size_t)n, sizeof *s->done);
     s->queue = calloc((size_t)config->chairs, sizeof *s->queue);
+    s->arrive_ms = calloc((size_t)n, sizeof *s->arrive_ms);
     s->haircut_ms = calloc((size_t)n, sizeof *s->haircut_ms);
     s->wait_seq = calloc((size_t)n, sizeof *s->wait_seq);
     s->outcome = calloc((size_t)n, sizeof *s->outcome);
     s->haircuts = calloc((size_t)n, sizeof *s->haircuts);
     s->events = calloc(s->event_capacity, sizeof *s->events);
 
-    if (!s->done || !s->queue || !s->haircut_ms || !s->wait_seq ||
-        !s->outcome || !s->haircuts || !s->events)
+    if (!s->done || !s->queue || !s->arrive_ms || !s->haircut_ms ||
+        !s->wait_seq || !s->outcome || !s->haircuts || !s->events)
         goto out_of_memory;
+
+    // The seeded plan: random gap since the previous arrival, then the
+    // haircut length, customer by customer from one stream.
+    unsigned long long rng = util_rand_seed((unsigned long long)config->seed, 0);
+    int arrival = 0;
+
+    for (int i = 0; i < n; ++i) {
+        s->wait_seq[i] = -1;             // has not taken a waiting chair
+        arrival += util_rand_range(&rng, BARBER_GAP_MIN_MS, BARBER_GAP_MAX_MS);
+        s->arrive_ms[i] = arrival;
+        s->haircut_ms[i] = util_rand_range(&rng, BARBER_HAIRCUT_MIN_MS,
+                                           BARBER_HAIRCUT_MAX_MS);
+    }
 
     if ((rc = pthread_mutex_init(&s->room_lock, NULL)) != 0) {
         set_error(error, error_size, "mutex init failed", rc);
@@ -466,6 +482,7 @@ cleanup:
 
         free(s->done);
         free(s->queue);
+        free(s->arrive_ms);
         free(s->haircut_ms);
         free(s->wait_seq);
         free(s->outcome);

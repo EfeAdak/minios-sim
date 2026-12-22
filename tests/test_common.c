@@ -83,6 +83,13 @@ static void test_time(void) {
     check(util_sleep_ms(0) == 0 && util_sleep_ms(-5) == 0 &&
               util_monotonic_ns() - start < 1000000000LL,
           "sleep_ms(0) and sleep_ms(-5) return immediately");
+
+    start = util_monotonic_ns();
+    slept = util_sleep_us(1500);
+    elapsed = util_monotonic_ns() - start;
+    check(slept == 0 && elapsed >= 1500000LL && elapsed < 5000000000LL &&
+              util_sleep_us(0) == 0 && util_sleep_us(-3) == 0,
+          "sleep_us(1500) lasts at least 1.5 ms; sleep_us(0) and (-3) return at once");
 }
 
 // Seeded PRNG: reproducible per (seed, stream), different streams and

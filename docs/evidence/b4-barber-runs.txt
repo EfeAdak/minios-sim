@@ -1,241 +1,131 @@
 B4 sleeping barber: recorded runs (personal variant v = 12)
-=========================================================
-Date:      2026-12-12 17:34 +0300
-Commit:    c470507 + uncommitted B4 changes
+===========================================================
+Date:      2026-12-22 13:04 +0300
+Commit:    3ff05e2 + uncommitted Module B compliance changes
 System:    Ubuntu 24.04.1 LTS, WSL2 kernel 6.6.87.2-microsoft-standard-WSL2, 20 logical CPUs
-Compiler:  gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
-Build:     make (normal build)
+Compiler:  gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+Build:     make (normal build). Arrival gaps 0-8 ms, haircuts 3-8 ms (seeded).
 
-1) Default run: 10 customers, 3 chairs, seed 12, arrivals within 50 ms, haircuts 2-5 ms
----------------------------------------------------------------------------------------
-$ ./minios sync barber -c 10 -s 3 --seed 12 -w 50 -t 5
-Sleeping barber: 10 customers, 3 waiting chairs, seed 12, arrivals within 50 ms, haircuts 2-5 ms
+1) 3 chairs, 12 customers, seed 1: complete output
+--------------------------------------------------
+$ ./minios sync barber -c 3 -n 12 --seed 1
+Sleeping barber: 3 waiting chairs, 12 customers, seed 1, arrival gaps 0-8 ms, haircuts 3-8 ms
 Events:
-     1      0.093 ms BARBER  SLEEP
-     2      9.404 ms C9      ARRIVE  planned=9ms
-     3      9.404 ms C9      WAIT    waiting=1/3
-     4      9.405 ms C9      WAKE    barber
-     5      9.522 ms BARBER  CALL    C9 waiting=0/3
-     6      9.523 ms BARBER  START   C9 haircut=4ms
-     7     11.209 ms C1      ARRIVE  planned=11ms
-     8     11.210 ms C1      WAIT    waiting=1/3
-     9     13.657 ms BARBER  FINISH  C9
-    10     13.721 ms BARBER  CALL    C1 waiting=0/3
-    11     13.721 ms BARBER  START   C1 haircut=3ms
-    12     13.772 ms C9      DEPART  served
-    13     16.352 ms C8      ARRIVE  planned=16ms
-    14     16.353 ms C8      WAIT    waiting=1/3
-    15     16.836 ms BARBER  FINISH  C1
-    16     16.854 ms BARBER  CALL    C8 waiting=0/3
-    17     16.855 ms BARBER  START   C8 haircut=2ms
-    18     16.868 ms C1      DEPART  served
-    19     18.934 ms BARBER  FINISH  C8
-    20     18.946 ms BARBER  SLEEP
-    21     18.958 ms C8      DEPART  served
-    22     20.279 ms C3      ARRIVE  planned=20ms
-    23     20.279 ms C3      WAIT    waiting=1/3
-    24     20.280 ms C3      WAKE    barber
-    25     20.339 ms BARBER  CALL    C3 waiting=0/3
-    26     20.339 ms BARBER  START   C3 haircut=3ms
-    27     23.419 ms BARBER  FINISH  C3
-    28     23.443 ms BARBER  SLEEP
-    29     23.461 ms C3      DEPART  served
-    30     30.250 ms C0      ARRIVE  planned=30ms
-    31     30.250 ms C0      WAIT    waiting=1/3
-    32     30.250 ms C0      WAKE    barber
-    33     30.268 ms C4      ARRIVE  planned=30ms
-    34     30.268 ms C4      WAIT    waiting=2/3
-    35     30.314 ms BARBER  CALL    C0 waiting=1/3
-    36     30.315 ms BARBER  START   C0 haircut=4ms
-    37     34.429 ms BARBER  FINISH  C0
-    38     34.483 ms BARBER  CALL    C4 waiting=0/3
-    39     34.484 ms BARBER  START   C4 haircut=3ms
-    40     34.522 ms C0      DEPART  served
-    41     36.163 ms C2      ARRIVE  planned=36ms
-    42     36.164 ms C2      WAIT    waiting=1/3
-    43     37.563 ms BARBER  FINISH  C4
-    44     37.582 ms BARBER  CALL    C2 waiting=0/3
-    45     37.582 ms BARBER  START   C2 haircut=2ms
-    46     37.600 ms C4      DEPART  served
-    47     38.260 ms C6      ARRIVE  planned=38ms
-    48     38.260 ms C6      WAIT    waiting=1/3
-    49     39.284 ms C7      ARRIVE  planned=39ms
-    50     39.284 ms C7      WAIT    waiting=2/3
-    51     39.739 ms BARBER  FINISH  C2
-    52     39.748 ms BARBER  CALL    C6 waiting=1/3
-    53     39.748 ms BARBER  START   C6 haircut=4ms
-    54     39.758 ms C2      DEPART  served
-    55     43.869 ms BARBER  FINISH  C6
-    56     43.927 ms BARBER  CALL    C7 waiting=0/3
-    57     43.927 ms BARBER  START   C7 haircut=3ms
-    58     43.992 ms C6      DEPART  served
-    59     46.305 ms C5      ARRIVE  planned=46ms
-    60     46.305 ms C5      WAIT    waiting=1/3
-    61     47.017 ms BARBER  FINISH  C7
-    62     47.059 ms BARBER  CALL    C5 waiting=0/3
-    63     47.059 ms BARBER  START   C5 haircut=5ms
-    64     47.085 ms C7      DEPART  served
-    65     52.172 ms BARBER  FINISH  C5
-    66     52.192 ms BARBER  SLEEP
-    67     52.218 ms C5      DEPART  served
-    68     52.378 ms BARBER  CLOSE
-Customers: 10 (served 10, left 0)
-Served: C0 C1 C2 C3 C4 C5 C6 C7 C8 C9
-Left:
-Barber: 10 haircuts, one customer in the chair at a time; slept 4 times, woken 3 times by a customer
-Most customers waiting: 2 of 3 chairs
-Invariant checks: 50 passed (waiting <= chairs; one customer in the chair; FIFO; one outcome per customer)
-Elapsed time: 52.465 ms
+     1      0.058 ms BARBER  SLEEP
+     2      7.146 ms C0      ARRIVE  planned=7ms
+     3      7.146 ms C0      WAIT    waiting=1/3
+     4      7.146 ms C0      WAKE    barber
+     5      7.207 ms BARBER  CALL    C0 waiting=0/3
+     6      7.207 ms BARBER  START   C0 haircut=3ms
+     7      9.194 ms C1      ARRIVE  planned=9ms
+     8      9.194 ms C1      WAIT    waiting=1/3
+     9     10.280 ms BARBER  FINISH  C0
+    10     10.295 ms BARBER  CALL    C1 waiting=0/3
+    11     10.295 ms BARBER  START   C1 haircut=6ms
+    12     10.306 ms C0      DEPART  served
+    13     14.225 ms C2      ARRIVE  planned=14ms
+    14     14.225 ms C2      WAIT    waiting=1/3
+    15     16.713 ms BARBER  FINISH  C1
+    16     16.724 ms BARBER  CALL    C2 waiting=0/3
+    17     16.725 ms BARBER  START   C2 haircut=6ms
+    18     16.734 ms C1      DEPART  served
+    19     17.225 ms C3      ARRIVE  planned=17ms
+    20     17.225 ms C3      WAIT    waiting=1/3
+    21     18.267 ms C4      ARRIVE  planned=18ms
+    22     18.267 ms C4      WAIT    waiting=2/3
+    23     22.795 ms BARBER  FINISH  C2
+    24     22.816 ms BARBER  CALL    C3 waiting=1/3
+    25     22.816 ms BARBER  START   C3 haircut=3ms
+    26     22.858 ms C2      DEPART  served
+    27     25.296 ms C5      ARRIVE  planned=25ms
+    28     25.296 ms C5      WAIT    waiting=2/3
+    29     25.919 ms BARBER  FINISH  C3
+    30     25.936 ms BARBER  CALL    C4 waiting=1/3
+    31     25.936 ms BARBER  START   C4 haircut=6ms
+    32     25.970 ms C3      DEPART  served
+    33     26.319 ms C6      ARRIVE  planned=26ms
+    34     26.319 ms C6      WAIT    waiting=2/3
+    35     31.286 ms C7      ARRIVE  planned=31ms
+    36     31.286 ms C7      WAIT    waiting=3/3
+    37     32.294 ms BARBER  FINISH  C4
+    38     32.319 ms BARBER  CALL    C5 waiting=2/3
+    39     32.319 ms BARBER  START   C5 haircut=5ms
+    40     32.353 ms C4      DEPART  served
+    41     33.345 ms C8      ARRIVE  planned=33ms
+    42     33.345 ms C8      WAIT    waiting=3/3
+    43     33.379 ms C9      ARRIVE  planned=33ms
+    44     33.380 ms C9      LEAVE   waiting=3/3 turned away
+    45     36.441 ms C10     ARRIVE  planned=36ms
+    46     36.442 ms C10     LEAVE   waiting=3/3 turned away
+    47     37.380 ms BARBER  FINISH  C5
+    48     37.409 ms BARBER  CALL    C6 waiting=2/3
+    49     37.409 ms BARBER  START   C6 haircut=7ms
+    50     37.428 ms C5      DEPART  served
+    51     41.448 ms C11     ARRIVE  planned=41ms
+    52     41.448 ms C11     WAIT    waiting=3/3
+    53     44.445 ms BARBER  FINISH  C6
+    54     44.473 ms BARBER  CALL    C7 waiting=2/3
+    55     44.474 ms BARBER  START   C7 haircut=6ms
+    56     44.505 ms C6      DEPART  served
+    57     50.645 ms BARBER  FINISH  C7
+    58     50.674 ms BARBER  CALL    C8 waiting=1/3
+    59     50.674 ms BARBER  START   C8 haircut=5ms
+    60     50.706 ms C7      DEPART  served
+    61     55.708 ms BARBER  FINISH  C8
+    62     55.723 ms BARBER  CALL    C11 waiting=0/3
+    63     55.723 ms BARBER  START   C11 haircut=6ms
+    64     55.740 ms C8      DEPART  served
+    65     61.830 ms BARBER  FINISH  C11
+    66     61.861 ms BARBER  SLEEP
+    67     61.911 ms C11     DEPART  served
+    68     61.992 ms BARBER  CLOSE
+Customers: 12 (served 10, turned away 2)
+Served: C0 C1 C2 C3 C4 C5 C6 C7 C8 C11
+Turned away: C9 C10
+Served + turned away = customers: 10 + 2 = 12
+Barber: 10 haircuts, one customer in the chair at a time; slept 2 times, woken 1 time by a customer
+Most customers waiting: 3 of 3 chairs
+Invariant checks: 62 passed (waiting <= chairs; one customer in the chair; no haircut without a customer; FIFO; one outcome per customer)
+Elapsed time: 62.031 ms
 VERIFIED
-(exit status 0; stderr: '')
-Independent log check: OK served=10 left=0 sleeps=4 wakeups=3 max_waiting=2
+(exit status 0)
 
-2) Crowd: 20 customers arrive at once, 2 chairs, 10-20 ms haircuts (room fills, customers leave)
-------------------------------------------------------------------------------------------------
-$ ./minios sync barber -c 20 -s 2 --seed 5 -w 0 -t 20
-Sleeping barber: 20 customers, 2 waiting chairs, seed 5, arrivals within 0 ms, haircuts 10-20 ms
-Events:
-     1      0.102 ms BARBER  SLEEP
-     2      0.122 ms C0      ARRIVE  planned=0ms
-     3      0.122 ms C0      WAIT    waiting=1/2
-     4      0.122 ms C0      WAKE    barber
-     5      0.153 ms C1      ARRIVE  planned=0ms
-     6      0.153 ms C1      WAIT    waiting=2/2
-     7      0.155 ms C2      ARRIVE  planned=0ms
-     8      0.155 ms C2      LEAVE   waiting=2/2
-     9      0.181 ms C3      ARRIVE  planned=0ms
-    10      0.181 ms C3      LEAVE   waiting=2/2
-    11      0.190 ms BARBER  CALL    C0 waiting=1/2
-    12      0.191 ms BARBER  START   C0 haircut=15ms
-    13      0.203 ms C5      ARRIVE  planned=0ms
-    14      0.203 ms C5      WAIT    waiting=2/2
-    15      0.208 ms C4      ARRIVE  planned=0ms
-    16      0.208 ms C4      LEAVE   waiting=2/2
-    17      0.226 ms C6      ARRIVE  planned=0ms
-    18      0.226 ms C6      LEAVE   waiting=2/2
-    19      0.252 ms C7      ARRIVE  planned=0ms
-    20      0.252 ms C7      LEAVE   waiting=2/2
-    21      0.270 ms C8      ARRIVE  planned=0ms
-    22      0.270 ms C8      LEAVE   waiting=2/2
-    23      0.293 ms C9      ARRIVE  planned=0ms
-    24      0.293 ms C9      LEAVE   waiting=2/2
-    25      0.316 ms C10     ARRIVE  planned=0ms
-    26      0.316 ms C10     LEAVE   waiting=2/2
-    27      0.332 ms C11     ARRIVE  planned=0ms
-    28      0.332 ms C11     LEAVE   waiting=2/2
-    29      0.361 ms C12     ARRIVE  planned=0ms
-    30      0.361 ms C12     LEAVE   waiting=2/2
-    31      0.382 ms C13     ARRIVE  planned=0ms
-    32      0.382 ms C13     LEAVE   waiting=2/2
-    33      0.402 ms C14     ARRIVE  planned=0ms
-    34      0.402 ms C14     LEAVE   waiting=2/2
-    35      0.424 ms C15     ARRIVE  planned=0ms
-    36      0.424 ms C15     LEAVE   waiting=2/2
-    37      0.443 ms C16     ARRIVE  planned=0ms
-    38      0.444 ms C16     LEAVE   waiting=2/2
-    39      0.464 ms C17     ARRIVE  planned=0ms
-    40      0.464 ms C17     LEAVE   waiting=2/2
-    41      0.484 ms C18     ARRIVE  planned=0ms
-    42      0.484 ms C18     LEAVE   waiting=2/2
-    43      0.507 ms C19     ARRIVE  planned=0ms
-    44      0.507 ms C19     LEAVE   waiting=2/2
-    45     15.317 ms BARBER  FINISH  C0
-    46     15.339 ms BARBER  CALL    C1 waiting=1/2
-    47     15.339 ms BARBER  START   C1 haircut=10ms
-    48     15.355 ms C0      DEPART  served
-    49     25.585 ms BARBER  FINISH  C1
-    50     25.608 ms BARBER  CALL    C5 waiting=0/2
-    51     25.608 ms BARBER  START   C5 haircut=19ms
-    52     25.631 ms C1      DEPART  served
-    53     44.741 ms BARBER  FINISH  C5
-    54     44.772 ms BARBER  SLEEP
-    55     44.806 ms C5      DEPART  served
-    56     45.063 ms BARBER  CLOSE
-Customers: 20 (served 3, left 17)
-Served: C0 C1 C5
-Left: C2 C3 C4 C6 C7 C8 C9 C10 C11 C12 C13 C14 C15 C16 C17 C18 C19
-Barber: 3 haircuts, one customer in the chair at a time; slept 2 times, woken 1 time by a customer
-Most customers waiting: 2 of 2 chairs
-Invariant checks: 32 passed (waiting <= chairs; one customer in the chair; FIFO; one outcome per customer)
-Elapsed time: 45.150 ms
+2) A crowd: 1 chair, 30 customers, seed 5 (customers are turned away)
+---------------------------------------------------------------------
+$ ./minios sync barber -c 1 -n 30 --seed 5
+(exit status 0)
+    10     13.176 ms C2      LEAVE   waiting=1/1 turned away
+    33     33.287 ms C6      LEAVE   waiting=1/1 turned away
+    48     47.295 ms C9      LEAVE   waiting=1/1 turned away
+    78     73.419 ms C14     LEAVE   waiting=1/1 turned away
+    80     73.470 ms C15     LEAVE   waiting=1/1 turned away
+   130    114.605 ms C23     LEAVE   waiting=1/1 turned away
+  ...
+Customers: 30 (served 20, turned away 10)
+Served: C0 C1 C3 C4 C5 C7 C8 C10 C11 C12 C13 C16 C17 C18 C19 C20 C21 C22 C25 C29
+Turned away: C2 C6 C9 C14 C15 C23 C24 C26 C27 C28
+Served + turned away = customers: 20 + 10 = 30
+Barber: 20 haircuts, one customer in the chair at a time; slept 9 times, woken 8 times by a customer
+Most customers waiting: 1 of 1 chairs
+Invariant checks: 130 passed (waiting <= chairs; one customer in the chair; no haircut without a customer; FIFO; one outcome per customer)
+Elapsed time: 135.234 ms
 VERIFIED
-(exit status 0; stderr: '')
-Independent log check: OK served=3 left=17 sleeps=2 wakeups=1 max_waiting=2
 
-3) Low density: 6 customers over 400 ms, 1-2 ms haircuts (barber sleeps and is woken)
--------------------------------------------------------------------------------------
-$ ./minios sync barber -c 6 -s 3 --seed 3 -w 400 -t 2
-Sleeping barber: 6 customers, 3 waiting chairs, seed 3, arrivals within 400 ms, haircuts 1-2 ms
-Events:
-     1      0.093 ms BARBER  SLEEP
-     2     36.226 ms C1      ARRIVE  planned=36ms
-     3     36.227 ms C1      WAIT    waiting=1/3
-     4     36.227 ms C1      WAKE    barber
-     5     36.282 ms BARBER  CALL    C1 waiting=0/3
-     6     36.282 ms BARBER  START   C1 haircut=2ms
-     7     38.382 ms BARBER  FINISH  C1
-     8     38.413 ms BARBER  SLEEP
-     9     38.450 ms C1      DEPART  served
-    10     66.287 ms C3      ARRIVE  planned=66ms
-    11     66.288 ms C3      WAIT    waiting=1/3
-    12     66.288 ms C3      WAKE    barber
-    13     66.403 ms BARBER  CALL    C3 waiting=0/3
-    14     66.403 ms BARBER  START   C3 haircut=2ms
-    15     68.678 ms BARBER  FINISH  C3
-    16     68.704 ms BARBER  SLEEP
-    17     68.740 ms C3      DEPART  served
-    18     92.293 ms C4      ARRIVE  planned=92ms
-    19     92.294 ms C4      WAIT    waiting=1/3
-    20     92.294 ms C4      WAKE    barber
-    21     92.379 ms BARBER  CALL    C4 waiting=0/3
-    22     92.379 ms BARBER  START   C4 haircut=1ms
-    23     93.615 ms BARBER  FINISH  C4
-    24     93.668 ms BARBER  SLEEP
-    25     93.690 ms C4      DEPART  served
-    26    197.299 ms C2      ARRIVE  planned=197ms
-    27    197.299 ms C2      WAIT    waiting=1/3
-    28    197.299 ms C2      WAKE    barber
-    29    197.391 ms BARBER  CALL    C2 waiting=0/3
-    30    197.392 ms BARBER  START   C2 haircut=2ms
-    31    199.526 ms BARBER  FINISH  C2
-    32    199.584 ms BARBER  SLEEP
-    33    199.636 ms C2      DEPART  served
-    34    204.202 ms C0      ARRIVE  planned=204ms
-    35    204.202 ms C0      WAIT    waiting=1/3
-    36    204.202 ms C0      WAKE    barber
-    37    204.232 ms BARBER  CALL    C0 waiting=0/3
-    38    204.233 ms BARBER  START   C0 haircut=2ms
-    39    206.369 ms BARBER  FINISH  C0
-    40    206.428 ms BARBER  SLEEP
-    41    206.476 ms C0      DEPART  served
-    42    373.260 ms C5      ARRIVE  planned=373ms
-    43    373.260 ms C5      WAIT    waiting=1/3
-    44    373.261 ms C5      WAKE    barber
-    45    373.358 ms BARBER  CALL    C5 waiting=0/3
-    46    373.358 ms BARBER  START   C5 haircut=2ms
-    47    375.527 ms BARBER  FINISH  C5
-    48    375.553 ms BARBER  SLEEP
-    49    375.589 ms C5      DEPART  served
-    50    375.766 ms BARBER  CLOSE
-Customers: 6 (served 6, left 0)
-Served: C0 C1 C2 C3 C4 C5
-Left:
-Barber: 6 haircuts, one customer in the chair at a time; slept 7 times, woken 6 times by a customer
-Most customers waiting: 1 of 3 chairs
-Invariant checks: 30 passed (waiting <= chairs; one customer in the chair; FIFO; one outcome per customer)
-Elapsed time: 375.884 ms
-VERIFIED
-(exit status 0; stderr: '')
-Independent log check: OK served=6 left=0 sleeps=7 wakeups=6 max_waiting=1
+3) Invariants over several runs (independent checker tests/check-barber-log.awk)
+--------------------------------------------------------------------------------
+  sync barber -c 3 -n 10 --seed 1: exit 0, OK served=9 left=1 sleeps=2 wakeups=1 max_waiting=3, last line VERIFIED
+  sync barber -c 1 -n 62 --seed 5: exit 0, OK served=39 left=23 sleeps=15 wakeups=14 max_waiting=1, last line VERIFIED
+  sync barber -c 15 -n 15 --seed 4: exit 0, OK served=15 left=0 sleeps=2 wakeups=1 max_waiting=7, last line VERIFIED
+  sync barber -c 10 -n 62 --seed 6: exit 0, OK served=53 left=9 sleeps=3 wakeups=2 max_waiting=10, last line VERIFIED
 
-4) Seeded sleeps: same seed -> same per-customer values; event order may still differ
--------------------------------------------------------------------------------------
---- --seed 7 (-c 10 -s 10 -w 30 -t 8): planned arrival / haircut per customer, then the order of CALLs
-C0 arrival 18ms haircut 5ms;C1 arrival 29ms haircut 5ms;C2 arrival 2ms haircut 8ms;C3 arrival 1ms haircut 6ms;C4 arrival 4ms haircut 8ms;C5 arrival 3ms haircut 6ms;C6 arrival 14ms haircut 8ms;C7 arrival 8ms haircut 8ms;C8 arrival 30ms haircut 4ms;C9 arrival 8ms haircut 7ms
-    call order: C3 C2 C5 C4 C7 C9 C6 C0 C1 C8 
---- --seed 7 (-c 10 -s 10 -w 30 -t 8): planned arrival / haircut per customer, then the order of CALLs
-C0 arrival 18ms haircut 5ms;C1 arrival 29ms haircut 5ms;C2 arrival 2ms haircut 8ms;C3 arrival 1ms haircut 6ms;C4 arrival 4ms haircut 8ms;C5 arrival 3ms haircut 6ms;C6 arrival 14ms haircut 8ms;C7 arrival 8ms haircut 8ms;C8 arrival 30ms haircut 4ms;C9 arrival 8ms haircut 7ms
-    call order: C3 C2 C5 C4 C7 C9 C6 C0 C1 C8 
---- --seed 8 (-c 10 -s 10 -w 30 -t 8): planned arrival / haircut per customer, then the order of CALLs
-C0 arrival 7ms haircut 4ms;C1 arrival 27ms haircut 7ms;C2 arrival 26ms haircut 7ms;C3 arrival 25ms haircut 5ms;C4 arrival 2ms haircut 8ms;C5 arrival 10ms haircut 4ms;C6 arrival 12ms haircut 6ms;C7 arrival 23ms haircut 8ms;C8 arrival 1ms haircut 6ms;C9 arrival 0ms haircut 5ms
-    call order: C9 C8 C4 C0 C5 C6 C7 C3 C2 C1 
+4) Seed reproducibility: same seed, same planned arrivals and haircuts (10 chairs, all served)
+----------------------------------------------------------------------------------------------
+  --seed 7: arrivals (ms) 6ms 12ms 15ms 18ms 23ms 30ms 34ms 37ms 45ms 52ms
+             haircuts       3ms 7ms 7ms 8ms 4ms 3ms 3ms 4ms 8ms 4ms
+             event order    C0 C1 C2 C3 C4 C5 C6 C7 C8 C9 (CALL order)
+  --seed 7: arrivals (ms) 6ms 12ms 15ms 18ms 23ms 30ms 34ms 37ms 45ms 52ms
+             haircuts       3ms 7ms 7ms 8ms 4ms 3ms 3ms 4ms 8ms 4ms
+             event order    C0 C1 C2 C3 C4 C5 C6 C7 C8 C9 (CALL order)
+  --seed 8: arrivals (ms) 2ms 9ms 9ms 9ms 13ms 20ms 20ms 23ms 25ms 30ms
+             haircuts       4ms 7ms 8ms 4ms 6ms 6ms 3ms 8ms 7ms 3ms
+             event order    C0 C1 C3 C2 C4 C5 C6 C7 C8 C9 (CALL order)

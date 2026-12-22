@@ -1,23 +1,25 @@
 # Independent checker for `minios sync barber` output. It replays the event
 # log instead of trusting the program's summary:
-#   - every customer follows ARRIVE -> LEAVE, or
+#   - every customer follows ARRIVE -> LEAVE (turned away), or
 #     ARRIVE -> WAIT [-> WAKE] -> CALL -> START -> FINISH -> DEPART,
-#     and reaches exactly one final outcome (left or served);
+#     and reaches exactly one final outcome (turned away or served);
 #   - LEAVE only when all S chairs are taken; WAIT never exceeds S; the
 #     waiting counts printed in WAIT / CALL / LEAVE match the replayed queue;
 #   - FIFO: the barber CALLs customers in the order they started to WAIT;
-#   - one chair: START only when the chair is empty, FINISH by the customer
-#     in it, so the barber serves one customer at a time and nobody twice;
+#   - one chair: START only for the customer just CALLed, FINISH by the
+#     customer in it, so no haircut without a customer, one customer at a
+#     time, and nobody twice;
 #   - sleeping barber: SLEEP only with an empty room and an empty chair;
 #     after a SLEEP the barber CALLs nobody until a customer's WAKE; a WAKE
 #     happens only while the barber sleeps, right after that customer WAITs;
 #   - CLOSE is the last event, after every customer's final outcome;
-#   - planned arrival times lie in 0..W ms and haircuts in max(1,T/2)..T ms;
-#   - served + left = C, and the summary lines (counts, served/left lists,
-#     sleeps, wake-ups, most waiting) match; the last line is "VERIFIED".
+#   - seeded plan: customer 0 arrives 0..8 ms after the start, customer i
+#     0..8 ms after customer i-1 (random intervals); haircuts last 3..8 ms;
+#   - served + turned away = C, and the summary lines (counts, both lists,
+#     the sum line, sleeps, wake-ups, most waiting) match; the last line is
+#     "VERIFIED".
 #
-# Usage: awk -v C=customers -v S=chairs -v SEED=seed -v W=window -v T=haircut \
-#            -f check-barber-log.awk output
+# Usage: awk -v S=chairs -v C=customers -v SEED=seed -f check-barber-log.awk output
 # Prints "OK served=.. left=.. sleeps=.. wakeups=.. max_waiting=.." or
 # "FAIL: <reason>" (exit status 1).
 
@@ -34,10 +36,10 @@ function num(tok, key,    kv) {          # "key=12ms" -> 12
 }
 
 BEGIN {
-    C += 0; S += 0; W += 0; T += 0
-    low = int(T / 2) > 0 ? int(T / 2) : 1
-    header = sprintf("Sleeping barber: %d customer%s, %d waiting chair%s, seed %d, arrivals within %d ms, haircuts %d-%d ms",
-                     C, C == 1 ? "" : "s", S, S == 1 ? "" : "s", SEED, W, low, T)
+    C += 0; S += 0; SEED += 0
+    GAPMAX = 8; low = 3; T = 8
+    header = sprintf("Sleeping barber: %d waiting chair%s, %d customer%s, seed %d, arrival gaps 0-%d ms, haircuts %d-%d ms",
+                     S, S == 1 ? "" : "s", C, C == 1 ? "" : "s", SEED, GAPMAX, low, T)
     qhead = 0; qtail = 0; chair = -1; sleeping = 0; closed = 0
     served = 0; left = 0; sleeps = 0; wakeups = 0; maxwait = 0; seq = 0
 }
@@ -97,14 +99,14 @@ NR == 2 { if ($0 != "Events:") fail("events heading"); next }
 
     if (type == "ARRIVE") {
         if (id in state) fail("C" id " arrives twice")
-        a = num($6, "planned")
-        if (a < 0 || a > W) fail("C" id " planned arrival " a " ms outside 0-" W)
+        planned[id] = num($6, "planned")
         state[id] = "ARRIVE"
     } else if (type == "LEAVE") {
         if (state[id] != "ARRIVE") fail("C" id " leaves in state " state[id])
         if (waiting != S) fail("C" id " leaves although only " waiting " of " S " chairs are taken")
         split($6, w, "[=/]")
         if (w[1] != "waiting" || w[2] + 0 != S || w[3] + 0 != S) fail("LEAVE waiting count: " $0)
+        if ($7 " " $8 != "turned away" || NF != 8) fail("LEAVE line: " $0)
         state[id] = "LEAVE"; left++
         leftlist = leftlist " C" id
     } else if (type == "WAIT") {
@@ -130,7 +132,8 @@ NR == 2 { if ($0 != "Events:") fail("events heading"); next }
 
 /^Customers: / { customers_line = $0; next }
 /^Served:/ { served_line = $0; next }
-/^Left:/ { left_line = $0; next }
+/^Turned away:/ { left_line = $0; next }
+/^Served \+ turned away = customers: / { sum_line = $0; next }
 /^Barber: / { barber_line = $0; next }
 /^Most customers waiting: / { waiting_line = $0; next }
 { last_line = $0 }
@@ -141,14 +144,19 @@ END {
     for (i = 0; i < C; i++) {
         if (!(i in state)) fail("C" i " never arrived")
         if (state[i] == "DEPART") servedlist = servedlist " C" i
+        # Random intervals: each planned arrival 0..GAPMAX ms after the
+        # previous customer's (customer 0: after the start).
+        gap = planned[i] - (i > 0 ? planned[i - 1] : 0)
+        if (gap < 0 || gap > GAPMAX) fail("C" i " planned " planned[i] " ms: gap " gap " ms outside 0-" GAPMAX)
     }
-    # left list in ID order
+    # turned-away list in ID order
     leftsorted = ""
     for (i = 0; i < C; i++) if (state[i] == "LEAVE") leftsorted = leftsorted " C" i
-    if (served + left != C) fail("served " served " + left " left " != " C)
-    if (customers_line != sprintf("Customers: %d (served %d, left %d)", C, served, left)) fail("customers line: " customers_line)
+    if (served + left != C) fail("served " served " + turned away " left " != " C)
+    if (customers_line != sprintf("Customers: %d (served %d, turned away %d)", C, served, left)) fail("customers line: " customers_line)
     if (served_line != "Served:" servedlist) fail("served line: " served_line)
-    if (left_line != "Left:" leftsorted) fail("left line: " left_line)
+    if (left_line != "Turned away:" leftsorted) fail("turned-away line: " left_line)
+    if (sum_line != sprintf("Served + turned away = customers: %d + %d = %d", served, left, C)) fail("sum line: " sum_line)
     expect = sprintf("Barber: %d haircut%s, one customer in the chair at a time; slept %d time%s, woken %d time%s by a customer",
                      served, served == 1 ? "" : "s", sleeps, sleeps == 1 ? "" : "s", wakeups, wakeups == 1 ? "" : "s")
     if (barber_line != expect) fail("barber line: " barber_line)

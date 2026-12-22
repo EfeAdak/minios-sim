@@ -1,31 +1,42 @@
-// B3: dining philosophers with real POSIX threads and a watchdog.
+// B3: dining philosophers with real POSIX threads and a watchdog
+// (`minios sync philo`).
 //
 // Philosopher p sits between fork p (left) and fork (p + 1) % n (right).
-// Every fork is a pthread mutex. Next to the forks, one `state_lock`
-// protects all bookkeeping: the fork owner table, what each philosopher is
-// waiting for, the event log, the statistics and the time of the last state
-// change. A philosopher takes `state_lock` only for short updates and never
-// while it is blocked on a fork, so the watchdog and the main thread can
-// always read a consistent snapshot.
+// Next to the forks, one `state_lock` protects all bookkeeping: the fork
+// owner table, what each philosopher is waiting for, the event log, the
+// statistics and the time of the last state change. A philosopher takes
+// `state_lock` only for short updates and never while it is blocked on a
+// fork or a seat, so the watchdog and the main thread can always read a
+// consistent snapshot.
 //
-// Modes:
-//   naive    left fork, then right fork. On the first meal every
-//            philosopher waits, already holding its left fork, until all
-//            of them hold their left fork (controlled start-up
-//            rendezvous); then each blocks on its right fork, which its
-//            neighbour holds. The deadlock is a real circular wait on the
-//            fork mutexes; the rendezvous only makes the interleaving that
-//            leads to it reproducible.
-//   ordered  the lower-numbered fork first (global resource ordering).
-//   waiter   a central waiter (state_lock + waiter_cond) checks both forks
-//            together and reserves both atomically, or makes the
-//            philosopher wait while holding no fork. Only after the grant
-//            does the philosopher lock the two fork mutexes; they are
-//            reserved for it, so pthread_mutex_trylock always succeeds
-//            (a failure is an invariant violation) and never waits. After
-//            eating it unlocks both forks and returns them to the waiter.
-//            No philosopher ever holds one fork while waiting for another:
-//            hold-and-wait is gone.
+// Strategies:
+//   naive    forks are pthread mutexes; left fork, then right fork. On the
+//            first meal every philosopher waits, already holding its left
+//            fork, until all of them hold their left fork (controlled
+//            start-up rendezvous); then each blocks on its right fork,
+//            which its neighbour holds. The deadlock is a real circular
+//            wait on the fork mutexes; the rendezvous only makes the
+//            interleaving that leads to it reproducible.
+//   ordered  forks are pthread mutexes, the lower-numbered fork first
+//            (global resource ordering).
+//   waiter   a counting semaphore `seats` (csem_t, starts at n - 1) admits
+//            at most n - 1 philosophers to the table at once. A seated
+//            philosopher takes its left fork, then its right fork, exactly
+//            like naive mode, and gives its seat back after eating. With
+//            at most n - 1 of them competing for n forks, one of them can
+//            always get both forks: the circular wait cannot close.
+//            Here every fork is a binary csem_t (starts at 1), not a
+//            mutex: a fork is then a resource handed from one thread to
+//            another, and no mutex is ever held while another one is
+//            awaited. A mutex-based version would still be deadlock-free,
+//            but its fork lock order is cyclic (P(n-1) locks fork n-1, then
+//            fork 0), which TSan's lock-order detector reports, rightly so
+//            for the locks alone, because it cannot see the seat limit.
+//            csem_t forks can also be closed, so on an error or the time
+//            limit every blocked philosopher wakes and is joined.
+//
+// Durations: every think and every meal lasts a seeded random number of
+// milliseconds from the philosopher's own stream util_rand_seed(seed, p).
 //
 // Watchdog thread: when no philosopher state changes for PHIL_STALL_MS on
 // CLOCK_MONOTONIC, the run is stalled. The main thread then snapshots who
@@ -37,6 +48,7 @@
 #define _POSIX_C_SOURCE 200809L   // pthread_condattr_setclock, CLOCK_MONOTONIC
 
 #include "sync.h"
+#include "csem.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -49,26 +61,32 @@
 // error or the time limit before giving up on joining them.
 #define PHIL_GRACE_MS 1000
 
-// Per meal at most: THINK, HUNGRY, 2 x WAIT_FORK (naive/ordered) or ASK +
-// GRANT (waiter), 2 x TAKE_FORK, EAT, 2 x RELEASE_FORK, RETURN; plus DONE.
+// Per meal at most: THINK, HUNGRY, ASK + SEATED (waiter), 2 x WAIT_FORK,
+// 2 x TAKE_FORK, EAT, 2 x RELEASE_FORK, LEAVE (waiter); plus DONE.
 #define EVENTS_PER_MEAL 12
 
 typedef struct {
     const PhilConfig *config;
     int n;
 
+    // naive and ordered: fork mutexes.
     pthread_mutex_t *forks;
     int forks_ready;                 // number of initialized fork mutexes
+
+    // waiter: binary fork semaphores and the n - 1 seats. csem_close (on
+    // an error or the time limit) wakes every philosopher blocked on them.
+    csem_t *fork_sems;
+    int fork_sems_ready;
+    csem_t seats;
+    int have_seats;
 
     // Everything below is protected by state_lock.
     pthread_mutex_t state_lock;
     pthread_cond_t state_cond;       // CLOCK_MONOTONIC; any state change
-    pthread_cond_t waiter_cond;      // CLOCK_MONOTONIC; forks returned
     int *owner;                      // fork -> philosopher, -1 if free
     int *waiting;                    // philosopher -> fork, -1 if none
-    int *reserved;                   // waiter: fork -> grantee, -1 if free
     int eating;
-    int granted;                     // waiter: philosophers holding a grant
+    int seated;                      // waiter: philosophers holding a seat
     PhilEvent *events;
     size_t event_count;
     size_t event_capacity;
@@ -77,7 +95,7 @@ typedef struct {
     long long *total_wait;
     long long invariant_checks;
     int max_eating;
-    int max_granted;
+    int max_seated;
     long long start_ns;
     long long last_progress_ns;
     long long deadline_ns;
@@ -98,12 +116,13 @@ typedef struct {
 
 static void set_error(char *error, size_t size, const char *what, int code) {
     if (code != 0)
-        snprintf(error, size, "philosophers: %s: %s", what, strerror(code));
+        snprintf(error, size, "philo: %s: %s", what, strerror(code));
     else
-        snprintf(error, size, "philosophers: %s", what);
+        snprintf(error, size, "philo: %s", what);
 }
 
-// Records the first error and tells every thread to stop. state_lock held.
+// Records the first error and tells every thread to stop. state_lock held;
+// csem_close never takes state_lock, so the lock order stays acyclic.
 static void fail_locked(Table *t, const char *what, int code) {
     if (!t->error_set) {
         set_error(t->error, sizeof t->error, what, code);
@@ -113,9 +132,13 @@ static void fail_locked(Table *t, const char *what, int code) {
     t->stop = 1;
     t->abort_start = 1;
 
-    // Wakes philosophers waiting for a grant (waiter mode) and everyone
-    // waiting on a state change.
-    pthread_cond_broadcast(&t->waiter_cond);
+    // Waiter mode: wakes every philosopher blocked on a seat or a fork.
+    if (t->have_seats)
+        csem_close(&t->seats);
+
+    for (int f = 0; f < t->fork_sems_ready; ++f)
+        csem_close(&t->fork_sems[f]);
+
     pthread_cond_broadcast(&t->state_cond);
 }
 
@@ -157,21 +180,41 @@ static int log_event(Table *t, PhilEventType type, int p, int value) {
     return stopping ? -1 : 0;
 }
 
+// Gives fork `f` back to the fork mutex or semaphore.
+static int put_fork(Table *t, int f) {
+    if (t->config->mode == PHIL_WAITER) {
+        int rc = csem_post(&t->fork_sems[f]);
+
+        return rc == ECANCELED ? 0 : rc;     // closed: the run is stopping
+    }
+
+    return pthread_mutex_unlock(&t->forks[f]);
+}
+
 // Blocks on fork `f` and records the new owner. Returns 0 when the fork is
 // held, -1 on failure (the fork is then not held).
 static int take_fork(Table *t, int p, int f) {
+    int waiter = t->config->mode == PHIL_WAITER;
+
     pthread_mutex_lock(&t->state_lock);
     t->waiting[p] = f;
     log_locked(t, PHIL_EV_WAIT_FORK, p, f);
     pthread_mutex_unlock(&t->state_lock);
 
-    int rc = pthread_mutex_lock(&t->forks[f]);   // may block (naive: forever)
+    // May block: naive mode forever, waiter mode until the fork is posted
+    // (or the semaphore is closed, or the deadline passes).
+    int rc = waiter ? csem_timedwait(&t->fork_sems[f], t->deadline_ns)
+                    : pthread_mutex_lock(&t->forks[f]);
 
     pthread_mutex_lock(&t->state_lock);
     t->waiting[p] = -1;
 
     if (rc != 0) {
-        fail_locked(t, "fork mutex lock failed", rc);
+        if (rc == ETIMEDOUT)
+            fail_timeout_locked(t);
+        else if (rc != ECANCELED)          // ECANCELED: already stopping
+            fail_locked(t, waiter ? "fork semaphore wait failed"
+                                  : "fork mutex lock failed", rc);
         pthread_mutex_unlock(&t->state_lock);
         return -1;
     }
@@ -182,7 +225,7 @@ static int take_fork(Table *t, int p, int f) {
     if (t->owner[f] != -1) {
         fail_locked(t, "invariant violated: a fork is held by two philosophers", 0);
         pthread_mutex_unlock(&t->state_lock);
-        pthread_mutex_unlock(&t->forks[f]);
+        put_fork(t, f);
         return -1;
     }
 
@@ -211,11 +254,12 @@ static void release_fork(Table *t, int p, int f, int done_eating) {
     log_locked(t, PHIL_EV_RELEASE_FORK, p, f);
     pthread_mutex_unlock(&t->state_lock);
 
-    int rc = pthread_mutex_unlock(&t->forks[f]);
+    int rc = put_fork(t, f);
 
     if (rc != 0) {
         pthread_mutex_lock(&t->state_lock);
-        fail_locked(t, "fork mutex unlock failed", rc);
+        fail_locked(t, t->config->mode == PHIL_WAITER ? "fork semaphore post failed"
+                                                      : "fork mutex unlock failed", rc);
         pthread_mutex_unlock(&t->state_lock);
     }
 }
@@ -241,105 +285,63 @@ static struct timespec to_timespec(long long ns) {
     };
 }
 
-// Waiter mode: asks the central waiter for both forks. The waiter looks at
-// the two forks together and grants them only together: while either one
-// is reserved by someone else, the philosopher waits on waiter_cond while
-// holding no fork at all. When both are free it reserves both in this one
-// critical section (atomic with respect to every other request). Returns 0
-// when both forks are reserved for p, -1 when the run is stopping.
-static int request_forks(Table *t, int p, int left, int right) {
+// Waiter mode: waits on the seat semaphore, which admits at most n - 1
+// philosophers. Holding no fork while waiting. Returns 0 when p holds a
+// seat (even if the run is stopping: the caller then gives it back), -1
+// when it does not.
+static int sit_down(Table *t, int p) {
+    if (log_event(t, PHIL_EV_ASK, p, 0) != 0)
+        return -1;
+
+    int rc = csem_timedwait(&t->seats, t->deadline_ns);
+
     pthread_mutex_lock(&t->state_lock);
 
-    if (t->stop) {
-        pthread_mutex_unlock(&t->state_lock);
-        return -1;
-    }
-
-    log_locked(t, PHIL_EV_ASK, p, left);
-
-    struct timespec until = to_timespec(t->deadline_ns);
-
-    while (!t->stop && (t->reserved[left] != -1 || t->reserved[right] != -1)) {
-        int rc = pthread_cond_timedwait(&t->waiter_cond, &t->state_lock, &until);
-
+    if (rc != 0) {
         if (rc == ETIMEDOUT)
             fail_timeout_locked(t);
-        else if (rc != 0)
-            fail_locked(t, "waiter wait failed", rc);
-    }
-
-    if (t->stop) {
+        else if (rc != ECANCELED)          // ECANCELED: already stopping
+            fail_locked(t, "seat semaphore wait failed", rc);
         pthread_mutex_unlock(&t->state_lock);
         return -1;
     }
 
-    t->reserved[left] = p;
-    t->reserved[right] = p;
-    ++t->granted;
+    // Invariant: the semaphore never admits more than n - 1.
+    ++t->seated;
     ++t->invariant_checks;
 
-    // Each grant covers two distinct forks, so at most n / 2 grants exist.
-    if (2 * t->granted > t->n)
-        fail_locked(t, "invariant violated: more grants than fork pairs", 0);
+    if (t->seated > t->n - 1)
+        fail_locked(t, "invariant violated: more than N-1 philosophers seated", 0);
 
-    if (t->granted > t->max_granted)
-        t->max_granted = t->granted;
+    if (t->seated > t->max_seated)
+        t->max_seated = t->seated;
 
-    log_locked(t, PHIL_EV_GRANT, p, left);
+    log_locked(t, PHIL_EV_SEATED, p, t->seated);
     pthread_mutex_unlock(&t->state_lock);
     return 0;
 }
 
-// Waiter mode: locks a fork the waiter has reserved for p. The fork is
-// free by construction, so pthread_mutex_trylock never has to wait; if it
-// fails, the waiter's bookkeeping is wrong and the run stops with an
-// invariant error. Returns 0 when the fork is held, -1 otherwise.
-static int take_granted_fork(Table *t, int p, int f) {
-    int rc = pthread_mutex_trylock(&t->forks[f]);
-
+// Waiter mode: leaves the table after putting both forks down. The LEAVE
+// event is logged before the seat is posted, so the logged seat count
+// never exceeds the semaphore's limit.
+static void stand_up(Table *t, int p) {
     pthread_mutex_lock(&t->state_lock);
     ++t->invariant_checks;
 
-    const char *broken = NULL;
+    if (t->owner[p] == p || t->owner[(p + 1) % t->n] == p)
+        fail_locked(t, "invariant violated: left the table holding a fork", 0);
 
-    if (rc == EBUSY)
-        broken = "invariant violated: a granted fork was busy";
-    else if (rc != 0)
-        broken = "fork mutex trylock failed";
-    else if (t->reserved[f] != p || t->owner[f] != -1)
-        broken = "invariant violated: fork taken without a grant";
+    --t->seated;
+    log_locked(t, PHIL_EV_LEAVE, p, t->seated);
+    pthread_mutex_unlock(&t->state_lock);
 
-    if (broken != NULL) {
-        fail_locked(t, broken, rc == EBUSY ? 0 : rc);
+    int rc = csem_post(&t->seats);
+
+    if (rc != 0 && rc != ECANCELED) {
+        pthread_mutex_lock(&t->state_lock);
+        fail_locked(t, "seat semaphore post failed", rc);
         pthread_mutex_unlock(&t->state_lock);
-
-        if (rc == 0)
-            pthread_mutex_unlock(&t->forks[f]);
-
-        return -1;
     }
-
-    t->owner[f] = p;
-    log_locked(t, PHIL_EV_TAKE_FORK, p, f);
-    pthread_mutex_unlock(&t->state_lock);
-    return 0;
-}
-
-// Waiter mode: gives both reservations back after the fork mutexes were
-// unlocked, and wakes the philosophers waiting for a grant.
-static void return_forks(Table *t, int p, int left, int right) {
-    pthread_mutex_lock(&t->state_lock);
-    ++t->invariant_checks;
-
-    if (t->reserved[left] != p || t->reserved[right] != p)
-        fail_locked(t, "invariant violated: returned forks that were not granted", 0);
-
-    t->reserved[left] = -1;
-    t->reserved[right] = -1;
-    --t->granted;
-    log_locked(t, PHIL_EV_RETURN, p, left);
-    pthread_cond_broadcast(&t->waiter_cond);
-    pthread_mutex_unlock(&t->state_lock);
 }
 
 static void *philosopher(void *arg) {
@@ -357,7 +359,14 @@ static void *philosopher(void *arg) {
         second = left;
     }
 
+    // This philosopher's own seeded stream: think and eat durations.
+    unsigned long long rng = util_rand_seed((unsigned long long)t->config->seed,
+                                            (unsigned long long)p);
+
     for (int meal = 1; meal <= t->config->meals; ++meal) {
+        int think_ms = util_rand_range(&rng, PHIL_THINK_MIN_MS, PHIL_THINK_MAX_MS);
+        int eat_ms = util_rand_range(&rng, PHIL_EAT_MIN_MS, PHIL_EAT_MAX_MS);
+
         pthread_mutex_lock(&t->state_lock);
 
         if (!t->stop && util_monotonic_ns() >= t->deadline_ns)
@@ -366,14 +375,14 @@ static void *philosopher(void *arg) {
         int stopping = t->stop;
 
         if (!stopping)
-            log_locked(t, PHIL_EV_THINK, p, 0);
+            log_locked(t, PHIL_EV_THINK, p, think_ms);
 
         pthread_mutex_unlock(&t->state_lock);
 
         if (stopping)
             break;
 
-        util_sleep_ms(PHIL_THINK_MS);
+        util_sleep_ms(think_ms);
 
         if (log_event(t, PHIL_EV_HUNGRY, p, meal) != 0)
             break;
@@ -381,18 +390,19 @@ static void *philosopher(void *arg) {
         long long hungry_at = util_monotonic_ns();
 
         if (mode == PHIL_WAITER) {
-            // Both forks are granted together, then locked without waiting.
-            if (request_forks(t, p, left, right) != 0)
+            // Admitted first (at most n - 1 at the table), then left fork,
+            // then right fork, each a blocking semaphore wait.
+            if (sit_down(t, p) != 0)
                 break;
 
-            if (take_granted_fork(t, p, left) != 0) {
-                return_forks(t, p, left, right);
+            if (take_fork(t, p, left) != 0) {
+                stand_up(t, p);
                 break;
             }
 
-            if (take_granted_fork(t, p, right) != 0) {
+            if (take_fork(t, p, right) != 0) {
                 release_fork(t, p, left, 0);
-                return_forks(t, p, left, right);
+                stand_up(t, p);
                 break;
             }
         } else {
@@ -427,13 +437,13 @@ static void *philosopher(void *arg) {
         log_locked(t, PHIL_EV_EAT, p, meal);
         pthread_mutex_unlock(&t->state_lock);
 
-        util_sleep_ms(PHIL_EAT_MS);
+        util_sleep_ms(eat_ms);
 
         release_fork(t, p, second, 1);
         release_fork(t, p, first, 0);
 
         if (mode == PHIL_WAITER)
-            return_forks(t, p, left, right);
+            stand_up(t, p);
     }
 
     pthread_mutex_lock(&t->state_lock);
@@ -554,7 +564,7 @@ static int snapshot_locked(Table *t, PhilResult *r) {
 
     r->invariant_checks = t->invariant_checks;
     r->max_eating = t->max_eating;
-    r->max_granted = t->max_granted;
+    r->max_seated = t->max_seated;
     r->deadlocked = t->stalled;
     r->stalled_ns = t->stalled_ns;
     return 0;
@@ -568,18 +578,19 @@ int phil_run(const PhilConfig *config, PhilResult *result,
 
     if (n < PHIL_MIN_PHILOSOPHERS || n > PHIL_MAX_PHILOSOPHERS ||
         config->meals < 1 || config->meals > PHIL_MAX_MEALS ||
+        config->seed < 0 ||
         (config->mode != PHIL_NAIVE && config->mode != PHIL_ORDERED &&
          config->mode != PHIL_WAITER)) {
         set_error(error, error_size, "invalid parameters", 0);
         return -1;
     }
 
+    int waiter = config->mode == PHIL_WAITER;
     Table *t = calloc(1, sizeof *t);
     PhilArg *args = calloc((size_t)n, sizeof *args);
     pthread_t *ids = calloc((size_t)n, sizeof *ids);
     pthread_t watchdog_id;
     int have_watchdog = 0, have_state_lock = 0, have_state_cond = 0;
-    int have_waiter_cond = 0;
     int started = 0;
     int status = -1;
     int rc;
@@ -590,10 +601,12 @@ int phil_run(const PhilConfig *config, PhilResult *result,
     t->config = config;
     t->n = n;
     t->event_capacity = (size_t)n * ((size_t)config->meals * EVENTS_PER_MEAL + 1);
-    t->forks = calloc((size_t)n, sizeof *t->forks);
+    if (waiter)
+        t->fork_sems = calloc((size_t)n, sizeof *t->fork_sems);
+    else
+        t->forks = calloc((size_t)n, sizeof *t->forks);
     t->owner = malloc((size_t)n * sizeof *t->owner);
     t->waiting = malloc((size_t)n * sizeof *t->waiting);
-    t->reserved = malloc((size_t)n * sizeof *t->reserved);
     t->events = malloc(t->event_capacity * sizeof *t->events);
     t->meals = calloc((size_t)n, sizeof *t->meals);
     t->max_wait = calloc((size_t)n, sizeof *t->max_wait);
@@ -606,7 +619,7 @@ int phil_run(const PhilConfig *config, PhilResult *result,
     result->waiting_for = calloc((size_t)n, sizeof *result->waiting_for);
     result->cycle = calloc((size_t)n, sizeof *result->cycle);
 
-    if (!t->forks || !t->owner || !t->waiting || !t->reserved ||
+    if ((waiter ? !t->fork_sems : !t->forks) || !t->owner || !t->waiting ||
         !t->events || !t->meals ||
         !t->max_wait || !t->total_wait || !result->meals ||
         !result->max_wait_ns || !result->total_wait_ns ||
@@ -615,12 +628,28 @@ int phil_run(const PhilConfig *config, PhilResult *result,
         goto out_of_memory;
 
     for (int i = 0; i < n; ++i)
-        t->owner[i] = t->waiting[i] = t->reserved[i] = -1;
+        t->owner[i] = t->waiting[i] = -1;
 
-    for (; t->forks_ready < n; ++t->forks_ready) {
-        if ((rc = pthread_mutex_init(&t->forks[t->forks_ready], NULL)) != 0) {
-            set_error(error, error_size, "fork mutex init failed", rc);
+    if (waiter) {
+        // One binary semaphore per fork (1 = on the table), and n - 1 seats.
+        for (; t->fork_sems_ready < n; ++t->fork_sems_ready) {
+            if ((rc = csem_init(&t->fork_sems[t->fork_sems_ready], 1)) != 0) {
+                set_error(error, error_size, "fork semaphore init failed", rc);
+                goto cleanup;
+            }
+        }
+
+        if ((rc = csem_init(&t->seats, (unsigned)(n - 1))) != 0) {
+            set_error(error, error_size, "seat semaphore init failed", rc);
             goto cleanup;
+        }
+        t->have_seats = 1;
+    } else {
+        for (; t->forks_ready < n; ++t->forks_ready) {
+            if ((rc = pthread_mutex_init(&t->forks[t->forks_ready], NULL)) != 0) {
+                set_error(error, error_size, "fork mutex init failed", rc);
+                goto cleanup;
+            }
         }
     }
 
@@ -638,11 +667,8 @@ int phil_run(const PhilConfig *config, PhilResult *result,
     }
 
     rc = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
-    if (rc == 0 && (rc = pthread_cond_init(&t->state_cond, &attr)) == 0) {
+    if (rc == 0 && (rc = pthread_cond_init(&t->state_cond, &attr)) == 0)
         have_state_cond = 1;
-        if ((rc = pthread_cond_init(&t->waiter_cond, &attr)) == 0)
-            have_waiter_cond = 1;
-    }
     pthread_condattr_destroy(&attr);
 
     if (rc != 0) {
@@ -748,8 +774,6 @@ out_of_memory:
 
 cleanup:
     if (t != NULL) {
-        if (have_waiter_cond)
-            pthread_cond_destroy(&t->waiter_cond);
         if (have_state_cond)
             pthread_cond_destroy(&t->state_cond);
         if (have_state_lock)
@@ -762,10 +786,22 @@ cleanup:
             }
         }
 
+        for (int i = 0; i < t->fork_sems_ready; ++i) {
+            if ((rc = csem_destroy(&t->fork_sems[i])) != 0 && status == 0) {
+                set_error(error, error_size, "fork semaphore destroy failed", rc);
+                status = -1;
+            }
+        }
+
+        if (t->have_seats && (rc = csem_destroy(&t->seats)) != 0 && status == 0) {
+            set_error(error, error_size, "seat semaphore destroy failed", rc);
+            status = -1;
+        }
+
         free(t->forks);
+        free(t->fork_sems);
         free(t->owner);
         free(t->waiting);
-        free(t->reserved);
         free(t->events);
         free(t->meals);
         free(t->max_wait);

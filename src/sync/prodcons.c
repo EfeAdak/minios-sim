@@ -1,4 +1,5 @@
-// B2: bounded-buffer producer-consumer with real POSIX threads.
+// B2: bounded-buffer producer-consumer with real POSIX threads
+// (`minios sync pc`).
 //
 // - `empty` (csem_t, starts at buffer_size) counts free slots; producers
 //   wait on it before a put. `full` (csem_t, starts at 0) counts filled
@@ -11,6 +12,10 @@
 //   buffer order. The main thread prints the log after joining everyone.
 // - After every buffer operation the invariants are asserted; a violation
 //   stops the run with an error (no abort(), so resources are released).
+// - Before every put and take, a worker sleeps a seeded random
+//   0..PRODCONS_MAX_SLEEP_US microseconds, outside every lock, drawn from
+//   its own stream util_rand_seed(seed, k): the interleaving varies
+//   visibly, and no PRNG state is shared.
 // - Stopping early (error, time limit): csem_close on both semaphores wakes
 //   every blocked thread with ECANCELED, so all threads can be joined.
 
@@ -50,7 +55,8 @@ typedef struct {
     long long invariant_checks;
     int max_count;
 
-    long long deadline_ns;           // set before any thread starts
+    long long start_ns;              // both set before any thread starts
+    long long deadline_ns;
 
     atomic_int stop;                 // a thread hit an error or the limit
     atomic_int error_claimed;        // first error wins the message slot
@@ -64,7 +70,17 @@ typedef struct {
     int first_id;                    // producers: first item ID
     long long done;
     unsigned long long checksum;     // sum of the item IDs handled
+    unsigned long long rng;          // this worker's own sleep stream
+    long long slept_us;              // sum of the drawn sleep durations
 } Worker;
+
+// The seeded random sleep before a buffer operation (no lock held).
+static void random_sleep(Worker *w) {
+    int us = util_rand_range(&w->rng, 0, PRODCONS_MAX_SLEEP_US);
+
+    w->slept_us += us;
+    util_sleep_us(us);
+}
 
 // Records the first error and makes every thread stop: closing both
 // semaphores wakes anyone blocked in a wait (they get ECANCELED).
@@ -73,10 +89,10 @@ static void shut_down(Shared *s, const char *what, int code) {
 
     if (atomic_compare_exchange_strong(&s->error_claimed, &expected, 1)) {
         if (code != 0)
-            snprintf(s->error, sizeof s->error, "prodcons: %s: %s", what,
+            snprintf(s->error, sizeof s->error, "pc: %s: %s", what,
                      strerror(code));
         else
-            snprintf(s->error, sizeof s->error, "prodcons: %s", what);
+            snprintf(s->error, sizeof s->error, "pc: %s", what);
     }
 
     atomic_store(&s->stop, 1);
@@ -156,7 +172,7 @@ static const char *record_event(Shared *s, ProdConsEventType type,
         return "invariant violated: more buffer operations than items";
 
     s->events[s->event_count++] = (ProdConsEvent){
-        type, thread, item, slot, s->count
+        type, thread, item, slot, s->count, util_monotonic_ns() - s->start_ns
     };
     return NULL;
 }
@@ -167,6 +183,8 @@ static void *producer(void *arg) {
     int size = s->config->buffer_size;
 
     for (int k = 0; k < w->quota; ++k) {
+        random_sleep(w);
+
         if (!acquire(s, &s->empty))              // wait for a free slot
             return NULL;
 
@@ -216,6 +234,8 @@ static void *consumer(void *arg) {
     int size = s->config->buffer_size;
 
     for (int k = 0; k < w->quota; ++k) {
+        random_sleep(w);
+
         if (!acquire(s, &s->full))               // wait for a filled slot
             return NULL;
 
@@ -279,9 +299,9 @@ static int share_of(int total, int n, int i) {
 
 static void set_error(char *error, size_t size, const char *what, int code) {
     if (code != 0)
-        snprintf(error, size, "prodcons: %s: %s", what, strerror(code));
+        snprintf(error, size, "pc: %s: %s", what, strerror(code));
     else
-        snprintf(error, size, "prodcons: %s", what);
+        snprintf(error, size, "pc: %s", what);
 }
 
 int prodcons_run(
@@ -300,7 +320,7 @@ int prodcons_run(
         producers > MINIOS_MAX_WORKER_THREADS - consumers ||
         config->buffer_size < 1 ||
         config->buffer_size > PRODCONS_MAX_BUFFER ||
-        items < 1 || items > PRODCONS_MAX_ITEMS) {
+        items < 1 || items > PRODCONS_MAX_ITEMS || config->seed < 0) {
         set_error(error, error_size, "invalid parameters", 0);
         return -1;
     }
@@ -326,10 +346,11 @@ int prodcons_run(
     s->take_count = calloc((size_t)items + 1, 1);
     result->per_producer = calloc((size_t)producers, sizeof(int));
     result->per_consumer = calloc((size_t)consumers, sizeof(int));
+    result->slept_us = calloc((size_t)threads, sizeof(long long));
 
     if (s->slots == NULL || s->events == NULL || s->put_count == NULL ||
         s->take_count == NULL || result->per_producer == NULL ||
-        result->per_consumer == NULL)
+        result->per_consumer == NULL || result->slept_us == NULL)
         goto out_of_memory;
 
     atomic_init(&s->stop, 0);
@@ -360,7 +381,8 @@ int prodcons_run(
         goto cleanup;
     }
 
-    // Written before any thread exists; pthread_create publishes it.
+    // Written before any thread exists; pthread_create publishes them.
+    s->start_ns = start;
     s->deadline_ns = start + (long long)SYNC_TIME_LIMIT_MS * 1000000LL;
 
     for (int i = 0; i < threads; ++i) {
@@ -370,6 +392,9 @@ int prodcons_run(
 
         w->shared = s;
         w->number = index + 1;
+        // Streams 1..P for producers, P+1..P+C for consumers.
+        w->rng = util_rand_seed((unsigned long long)config->seed,
+                                (unsigned long long)i + 1);
         w->quota = share_of(items, is_producer ? producers : consumers, index);
 
         if (is_producer) {
@@ -413,6 +438,8 @@ int prodcons_run(
 
     for (int i = 0; i < threads; ++i) {
         Worker *w = &workers[i];
+
+        result->slept_us[i] = w->slept_us;
 
         if (i < producers) {
             result->per_producer[i] = (int)w->done;
@@ -486,8 +513,10 @@ void prodcons_free_result(ProdConsResult *result) {
     free(result->events);
     free(result->per_producer);
     free(result->per_consumer);
+    free(result->slept_us);
     result->events = NULL;
     result->per_producer = NULL;
     result->per_consumer = NULL;
+    result->slept_us = NULL;
     result->event_count = 0;
 }

@@ -1,0 +1,114 @@
+B1 race condition: 5 mutex and 5 --unsafe runs with the same parameters
+=======================================================================
+Date:      2026-12-22 13:04 +0300
+Commit:    3ff05e2 + uncommitted Module B compliance changes
+System:    Ubuntu 24.04.1 LTS, WSL2 kernel 6.6.87.2-microsoft-standard-WSL2, 20 logical CPUs
+Compiler:  gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+Build:     make (gcc -std=c11 -Wall -Wextra -pthread, no -O flag, normal build, no sanitizer)
+Parameters: 4 threads x 1000000 increments, expected total 4000000
+
+Commands:
+  for i in 1 2 3 4 5; do ./minios sync race -t 4 -n 1000000; done
+  for i in 1 2 3 4 5; do ./minios sync race -t 4 -n 1000000 --unsafe; done
+
+---- mutex run 1 ----
+Race condition (mutex): 4 threads x 1000000 increments
+Expected total: 4000000
+Actual total: 4000000
+Lost increments: 0
+Elapsed time: 170.396 ms
+Result: CORRECT
+(exit status 0)
+
+---- mutex run 2 ----
+Race condition (mutex): 4 threads x 1000000 increments
+Expected total: 4000000
+Actual total: 4000000
+Lost increments: 0
+Elapsed time: 161.460 ms
+Result: CORRECT
+(exit status 0)
+
+---- mutex run 3 ----
+Race condition (mutex): 4 threads x 1000000 increments
+Expected total: 4000000
+Actual total: 4000000
+Lost increments: 0
+Elapsed time: 153.220 ms
+Result: CORRECT
+(exit status 0)
+
+---- mutex run 4 ----
+Race condition (mutex): 4 threads x 1000000 increments
+Expected total: 4000000
+Actual total: 4000000
+Lost increments: 0
+Elapsed time: 148.426 ms
+Result: CORRECT
+(exit status 0)
+
+---- mutex run 5 ----
+Race condition (mutex): 4 threads x 1000000 increments
+Expected total: 4000000
+Actual total: 4000000
+Lost increments: 0
+Elapsed time: 150.705 ms
+Result: CORRECT
+(exit status 0)
+
+---- unsafe run 1 ----
+Race condition (unsafe: no lock): 4 threads x 1000000 increments
+Expected total: 4000000
+Actual total: 1061281
+Lost increments: 2938719
+Elapsed time: 4.128 ms
+Result: LOST INCREMENTS
+(exit status 0)
+
+---- unsafe run 2 ----
+Race condition (unsafe: no lock): 4 threads x 1000000 increments
+Expected total: 4000000
+Actual total: 1070950
+Lost increments: 2929050
+Elapsed time: 3.523 ms
+Result: LOST INCREMENTS
+(exit status 0)
+
+---- unsafe run 3 ----
+Race condition (unsafe: no lock): 4 threads x 1000000 increments
+Expected total: 4000000
+Actual total: 1087208
+Lost increments: 2912792
+Elapsed time: 4.279 ms
+Result: LOST INCREMENTS
+(exit status 0)
+
+---- unsafe run 4 ----
+Race condition (unsafe: no lock): 4 threads x 1000000 increments
+Expected total: 4000000
+Actual total: 1140434
+Lost increments: 2859566
+Elapsed time: 4.210 ms
+Result: LOST INCREMENTS
+(exit status 0)
+
+---- unsafe run 5 ----
+Race condition (unsafe: no lock): 4 threads x 1000000 increments
+Expected total: 4000000
+Actual total: 1114018
+Lost increments: 2885982
+Elapsed time: 4.275 ms
+Result: LOST INCREMENTS
+(exit status 0)
+
+Summary (actual total / lost increments / elapsed):
+  mutex 1   actual  4000000  lost        0  170.396 ms
+  mutex 2   actual  4000000  lost        0  161.460 ms
+  mutex 3   actual  4000000  lost        0  153.220 ms
+  mutex 4   actual  4000000  lost        0  148.426 ms
+  mutex 5   actual  4000000  lost        0  150.705 ms
+  unsafe 1  actual  1061281  lost  2938719  4.128 ms
+  unsafe 2  actual  1070950  lost  2929050  3.523 ms
+  unsafe 3  actual  1087208  lost  2912792  4.279 ms
+  unsafe 4  actual  1140434  lost  2859566  4.210 ms
+  unsafe 5  actual  1114018  lost  2885982  4.275 ms

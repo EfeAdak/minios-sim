@@ -25,10 +25,10 @@ MiniOS-Sim is a command-line operating systems simulator developed in C11 for th
 make
 ./minios sched [-a fcfs|sjf|srtf|priority|rr] [-q quantum] [-c cs-cost] [--trace | --csv] <input-file>
 ./minios sched --compare [-q quantum] [-c cs-cost] <input-file>
-./minios sync counter [--mode safe|unsafe] [-t threads] [-n increments]   # provisional, see Module B1
-./minios sync prodcons [-p producers] [-c consumers] [-b buffer-size] [-n items]   # provisional, see Module B2
-./minios sync philosophers [--mode naive|ordered|waiter] [-n philosophers] [-m meals]   # provisional, see Module B3
-./minios sync barber [-c customers] [-s chairs] [--seed n] [-w arrival-window-ms] [-t haircut-ms]   # provisional, see Module B4
+./minios sync race -t THREADS -n INCREMENTS [--unsafe]   # specification §5, see Module B1
+./minios sync pc -p PRODUCERS -c CONSUMERS -b BUFFER -n ITEMS [--seed S]   # §5, see Module B2
+./minios sync philo -n PHILOSOPHERS -m MEALS --strategy naive|ordered|waiter [--seed S]   # §5, see Module B3
+./minios sync barber -c CHAIRS -n CUSTOMERS [--seed S]   # §5 and §8.4 (our variant), see Module B4
 ./minios deadlock bank <input-file>   # provisional input format, see Module C1
 ./minios deadlock detect <input-file>   # provisional input format, see Module C2
 ./minios variant STUDENT_NO [--workload | --refs]   # specification §8, see Variant Generator
@@ -62,12 +62,12 @@ Examples:
 | `src/main.c` | Command table: dispatches `minios <command> ...` to its module and prints the top-level usage line |
 | `src/common/` | Course-wide limits (64 threads, 30 s) and shared helpers: integer parsing, monotonic clock, sleep, seeded PRNG |
 | `src/sched/` | Module A (CPU scheduling); `cli.c` parses the `sched` options |
-| `src/sync/` | Module B (synchronization): `cli.c` parses `sync` options, `counter.c` is B1, `csem.[ch]` is the custom semaphore, `prodcons.c` is B2, `philosophers.c` is B3, `barber.c` is B4 |
+| `src/sync/` | Module B (synchronization): `cli.c` parses the `sync` commands (`race`, `pc`, `philo`, `barber`), `counter.c` is B1, `csem.[ch]` is the custom semaphore, `prodcons.c` is B2, `philosophers.c` is B3, `barber.c` is B4 |
 | `src/deadlock/` | Module C (deadlock management): `banker.c` is the C1 algorithm and `detect.c` the C2 detection and recovery algorithm; `bank_input.c` and `detect_input.c` are the provisional input parsers, sharing the line reader `input.c`; `cli.c` is the `deadlock` command |
 | `src/variant/` | Personal variant generator (specification §8): `gen.c` is the specification's PRNG, unchanged; `generate.c` computes the variant, workload and references; `cli.c` is the `variant` command |
 | `tests/` | Test scripts, unit tests, input fixtures and hand-computed expected outputs |
 | `docs/M2_PLAN.md` | Milestone 2 plan: architecture, dependencies, test strategy, open questions |
-| `docs/evidence/` | Recorded runs for the final report (B1 counter runs, TSan race experiment, B2 buffer-1 test, B3 philosophers and B4 barber runs and TSan results, C2 detection and recovery runs) |
+| `docs/evidence/` | Recorded runs for the final report (B1 race runs and TSan race experiment, B2 buffer-1 test, B3 philosophers and B4 barber runs and TSan results, C2 detection and recovery runs) |
 
 ## Scheduling Rules
 
@@ -317,60 +317,85 @@ P2 1 1 1
 Bursts alternate between CPU and I/O and must start and end with a CPU burst (odd count).
 For example, `P1 0 3 2 2 1` arrives at time 0 with priority 3 and runs CPU 2, I/O 2, CPU 1.
 
-## Module B1: Shared Counter
+## Module B: Process Synchronization
 
-> **Provisional interface.** The course specification for Module B (§5) is not available yet, so the
-> syntax below is a minimal interim interface. It lives only in `src/sync/cli.c` and will be adapted
-> once the official syntax is published. The counter logic in `src/sync/counter.c` does not depend on it.
+Module B follows the course specification (§3, §5 and §8.4). The four commands and their options
+are exactly the specified ones; options without brackets are required, and options may be given in
+any order:
 
 ```bash
-./minios sync counter [--mode safe|unsafe] [-t threads] [-n increments]
+./minios sync race -t THREADS -n INCREMENTS [--unsafe]
+./minios sync pc -p PRODUCERS -c CONSUMERS -b BUFFER -n ITEMS [--seed S]
+./minios sync philo -n PHILOSOPHERS -m MEALS --strategy naive|ordered|waiter [--seed S]
+./minios sync barber -c CHAIRS -n CUSTOMERS [--seed S]
 ```
 
-| Option | Meaning | Default | Accepted values |
-|--------|---------|---------|-----------------|
-| `--mode safe` | Every increment is done while holding a pthread mutex | yes | — |
-| `--mode unsafe` | No synchronization: a deliberate data race | — | — |
-| `-t` | Number of worker threads (real POSIX threads) | `4` | 1–62 |
-| `-n` | Increments per thread | `1000000` | 1–2147483647, and threads × increments ≤ 100,000,000 |
+- **Assigned variant.** Our synchronization variant (v = 12, §8.1) is the Sleeping Barber. The two
+  variants that are not ours, `./minios sync rw` and `./minios sync smokers`, print
+  `sync rw: not implemented (assigned synchronization variant: barber)` (or `sync smokers: ...`) on
+  stderr and exit with status 1.
+- **Errors.** A missing required option, a missing value, an unknown option or an extra argument
+  prints the command's usage line. An invalid value prints one line such as
+  `Invalid thread count (must be 1-62)`. Either way: exactly one stderr line, empty stdout, exit
+  status 1 (same contract as Module A). The provisional commands of the earlier milestone
+  (`sync counter`, `sync prodcons`, `sync philosophers` and the old `barber` options) were removed;
+  they are now rejected with the usage line.
+- **Seeds.** `--seed S` (0–2147483647, default 1) fixes every random duration of `pc`, `philo` and
+  `barber`, and the barber's arrival times. It does not fix the thread interleaving, which the
+  operating system decides. Each thread draws from its own splitmix64 stream
+  (`util_rand_seed(seed, stream)`), so no PRNG state is shared between threads. This generator is
+  not the variant generator's algorithm (§8.2, `src/variant/gen.c`).
+- **Limits.** At most 64 threads exist at once, counting main and the B3 watchdog: at most 62
+  worker threads (`MINIOS_MAX_WORKER_THREADS`). Every threaded run has a 25 s budget
+  (`SYNC_TIME_LIMIT_MS`), below the 30 s course limit. When it is used up, every thread is stopped
+  and the run is reported as `<command>: time limit exceeded (25000 ms)`, exit status 1.
+- Only `src/sync/cli.c` knows the syntax and the output layout. The threaded code takes plain
+  parameters and returns result structures.
 
-Each worker adds 1 to one shared counter `n` times. Example outputs, taken from
-`docs/evidence/b1-counter-runs.txt`:
+## Module B1: Race Condition
+
+```bash
+./minios sync race -t THREADS -n INCREMENTS [--unsafe]
+```
+
+| Option | Meaning | Accepted values |
+|--------|---------|-----------------|
+| `-t` | Worker threads (real POSIX threads) | 1–62 |
+| `-n` | Increments per thread | 1–2147483647, and threads × increments ≤ 100,000,000 |
+| `--unsafe` | No lock at all: a deliberate data race. Without it, every increment holds a pthread mutex (the default) | — |
+
+Each of the T threads adds 1 to one shared counter N times. Example outputs, taken from
+`docs/evidence/b1-race-runs.txt`:
 
 ```text
-$ ./minios sync counter --mode safe -t 4 -n 1000000
-Shared counter (safe: pthread mutex)
-Threads: 4
-Increments per thread: 1000000
-Expected count: 4000000
-Actual count: 4000000
-Lost updates: 0
-Elapsed time: 166.681 ms
+$ ./minios sync race -t 4 -n 1000000
+Race condition (mutex): 4 threads x 1000000 increments
+Expected total: 4000000
+Actual total: 4000000
+Lost increments: 0
+Elapsed time: 135.322 ms
 Result: CORRECT
 
-$ ./minios sync counter --mode unsafe -t 4 -n 1000000
-Shared counter (unsafe: no synchronization)
-Threads: 4
-Increments per thread: 1000000
-Expected count: 4000000
-Actual count: 1301545
-Lost updates: 2698455
-Elapsed time: 4.513 ms
-Result: LOST UPDATES
+$ ./minios sync race -t 4 -n 1000000 --unsafe
+Race condition (unsafe: no lock): 4 threads x 1000000 increments
+Expected total: 4000000
+Actual total: 1131605
+Lost increments: 2868395
+Elapsed time: 3.582 ms
+Result: LOST INCREMENTS
 ```
 
-- **Expected count** is threads × increments. **Actual count** is the final counter value.
-  **Lost updates** is Expected − Actual.
+- **Expected total** is T × N. **Actual total** is the final counter value. **Lost increments** is
+  Expected − Actual.
 - **Elapsed time** comes from the monotonic clock (`util_monotonic_ns`). It runs from the moment
   all workers are released together until the last one has been joined. The workers wait at a start
   gate (mutex + condition variable) until every thread exists, so thread creation is not measured.
-- **Exit status** is 0 for a completed run in either mode. In unsafe mode, lost updates are the
-  expected demonstration, not an error. A safe run with lost updates would mean a broken
-  implementation: the report is printed, `counter: safe mode lost updates` goes to stderr, and the
+- **Exit status** is 0 for a completed run in either mode. With `--unsafe`, lost increments are the
+  expected demonstration, not an error. A mutex run with lost increments would mean a broken
+  implementation: the report is printed, `race: mutex mode lost increments` goes to stderr, and the
   exit status is 1.
-- Invalid arguments produce exactly one stderr line, empty stdout and exit status 1, as in Module A.
 
-### Lost updates and how the mutex prevents them
+### Lost increments at the load-add-store level
 
 `counter++` looks like one operation, but the CPU performs it in three steps: **load** the value
 into a register, **add** 1, **store** it back. Without synchronization, two threads can interleave
@@ -386,22 +411,25 @@ these steps:
 | 6 | | store 42 | 42 |
 
 Two increments ran, but the counter grew by only 1. Thread B's store overwrote Thread A's
-result, so one update was **lost**. Unsafe mode performs exactly this load/add/store without any
-lock. The counter is `volatile` so that every load and store really goes to memory, but
-`volatile` does not make the operation atomic.
+result, so one increment was **lost**. `--unsafe` performs exactly this load/add/store without any
+lock (`src/sync/counter.c`: `value = s->unsafe_counter; s->unsafe_counter = value + 1;`). The counter
+is `volatile` so that every load and store really goes to memory, but `volatile` does not make the
+operation atomic.
 
-- How many updates are lost depends on how the operating system places the threads on CPU cores,
-  and on how the cache line holding the counter moves between cores. It changes from run to run.
+- How many increments are lost depends on how the operating system places the threads on CPU
+  cores, and on how the cache line holding the counter moves between cores. It changes from run
+  to run.
 - A run can even be correct, for example with one thread, or with few increments so that the
   threads barely overlap in time.
 - The program adds no sleeps, yields or other tricks to provoke the race. The tests therefore never
-  require lost updates; they only check that the report is consistent.
+  require lost increments; they only check that the report is consistent.
 - In C11 terms, unsynchronized concurrent access to the same object, with at least one write, is a
-  **data race** and undefined behaviour. Unsafe mode exists only to demonstrate it, and
-  ThreadSanitizer reports it (`make tsan-race`).
+  **data race** and undefined behaviour. `--unsafe` exists only to demonstrate it. It is kept out of
+  the clean TSan suite (`make tsan`); `make tsan-race` runs it separately and requires TSan to report
+  the race (`docs/evidence/b1-tsan-race.txt`).
 
-In safe mode each increment is a **critical section**: `pthread_mutex_lock`, then load/add/store,
-then `pthread_mutex_unlock`.
+With the mutex (the default), each increment is a **critical section**: `pthread_mutex_lock`, then
+load/add/store, then `pthread_mutex_unlock`.
 - **Mutual exclusion:** at most one thread can hold the mutex, so the steps of two increments can
   never interleave as in the table above. Each increment starts from the value the previous one stored.
 - **Visibility:** unlocking the mutex and then locking it in another thread orders the two critical
@@ -409,96 +437,95 @@ then `pthread_mutex_unlock`.
   not a stale value.
 - **Result:** actual == expected on every run, with any number of threads.
 - **Cost:** the increments are serialized, and the threads contend for the mutex. In the recorded
-  runs, safe mode takes 150–167 ms while unsafe mode takes 4–5 ms for the same 4 million increments.
+  runs the mutex takes 135–172 ms, while `--unsafe` takes 3.6–4.7 ms for the same 4 million
+  increments.
 
 ### Recorded runs
 
-`docs/evidence/b1-counter-runs.txt` has five safe and five unsafe runs with the same parameters
+`docs/evidence/b1-race-runs.txt` has five runs of each mode with the same parameters
 (4 threads × 1,000,000, normal build, Ubuntu 24.04 on WSL2, 20 logical CPUs):
 
-| Run | Safe actual | Safe time | Unsafe actual | Unsafe lost updates | Unsafe time |
-|-----|-------------|-----------|---------------|---------------------|-------------|
-| 1 | 4,000,000 | 166.681 ms | 1,301,545 | 2,698,455 | 4.513 ms |
-| 2 | 4,000,000 | 161.116 ms | 1,059,382 | 2,940,618 | 4.402 ms |
-| 3 | 4,000,000 | 155.019 ms | 1,193,426 | 2,806,574 | 4.213 ms |
-| 4 | 4,000,000 | 150.421 ms | 1,492,885 | 2,507,115 | 3.930 ms |
-| 5 | 4,000,000 | 158.814 ms | 1,195,845 | 2,804,155 | 4.840 ms |
+| Run | Mutex actual | Mutex time | Unsafe actual | Unsafe lost increments | Unsafe time |
+|-----|--------------|------------|---------------|------------------------|-------------|
+| 1 | 4,000,000 | 135.322 ms | 1,131,605 | 2,868,395 | 3.582 ms |
+| 2 | 4,000,000 | 171.755 ms | 1,348,984 | 2,651,016 | 4.670 ms |
+| 3 | 4,000,000 | 164.929 ms | 1,088,064 | 2,911,936 | 3.693 ms |
+| 4 | 4,000,000 | 161.089 ms | 1,252,291 | 2,747,709 | 4.635 ms |
+| 5 | 4,000,000 | 157.092 ms | 1,124,876 | 2,875,124 | 4.317 ms |
 
 ### Limits and resource handling
 
-- **Threads:** at most 62 workers (`MINIOS_MAX_WORKER_THREADS`). Together with the main thread that is
-  63, and the course limit of 64 still leaves room for the watchdog later modules need. The limit is
-  enforced when the options are parsed and checked again in `counter_run()`.
-- **Time:** each worker checks a shared stop flag and the monotonic deadline every 4,096 increments.
-  The budget is 25 s (`SYNC_TIME_LIMIT_MS`), leaving room under the 30 s course limit for start-up,
-  joining and output. When the budget is used up, all workers stop and the run is reported as
-  `counter: time limit exceeded (25000 ms)`, with exit status 1 and empty stdout.
-  `make test` checks this path with a build whose budget is 200 ms.
+- **Threads:** at most 62 workers (`MINIOS_MAX_WORKER_THREADS`), enforced when the options are
+  parsed and checked again in `counter_run()`.
+- **Time:** each worker checks a shared stop flag and the monotonic deadline every 4,096
+  increments. When the 25 s budget is used up, all workers stop and the run is reported as
+  `race: time limit exceeded (25000 ms)`. `make test` checks this path with a build whose budget is
+  200 ms.
 - **Work cap:** threads × increments ≤ 100,000,000 (`COUNTER_MAX_TOTAL`). The slowest case,
   62 threads contending for one mutex, was measured at the cap: 5.5 s (about 55 ns per increment).
-  A valid run therefore normally finishes long before the time budget.
-- **Integer overflow:** the counter and the expected count are 64-bit. The largest product,
+- **Integer overflow:** the counter and the expected total are 64-bit. The largest product,
   62 × 2,147,483,647, fits, and `counter_run()` still checks it explicitly.
 - **`pthread_create` failure:** threads that were already created are released through the start
   gate and joined. The mutexes and condition variable are destroyed and the memory freed. The error is
-  `counter: could not create thread: <reason>`, exit status 1.
+  `race: could not create thread: <reason>`, exit status 1.
 - **Mutex errors:** every `pthread_mutex_*` / `pthread_cond_*` return value is checked. A failure in
   a worker stops all workers and is reported as one stderr line.
 
-## Module B2: Producer–Consumer
-
-> **Provisional interface.** As for B1, the syntax below is an interim interface until §5 is
-> published. It lives only in `src/sync/cli.c`. The threaded code (`src/sync/prodcons.c`) and the
-> semaphore (`src/sync/csem.c`) do not depend on it.
+## Module B2: Bounded Buffer (Producer–Consumer)
 
 ```bash
-./minios sync prodcons [-p producers] [-c consumers] [-b buffer-size] [-n items]
+./minios sync pc -p PRODUCERS -c CONSUMERS -b BUFFER -n ITEMS [--seed S]
 ```
 
-| Option | Meaning | Default | Accepted values |
-|--------|---------|---------|-----------------|
-| `-p` | Producer threads | `2` | 1–61, and producers + consumers ≤ 62 |
-| `-c` | Consumer threads | `2` | 1–61, and producers + consumers ≤ 62 |
-| `-b` | Buffer size (slots in the circular buffer) | `4` | 1–100000 |
-| `-n` | Total number of items | `20` | 1–100000 |
+| Option | Meaning | Accepted values |
+|--------|---------|-----------------|
+| `-p` | Producer threads | 1–61, and producers + consumers ≤ 62 |
+| `-c` | Consumer threads | 1–61, and producers + consumers ≤ 62 |
+| `-b` | Buffer size (slots in the circular buffer) | 1–100000 |
+| `-n` | Total number of items; the producers together produce the IDs 1..N | 1–10000 |
+| `--seed` | Seed for the random sleeps (default 1) | 0–2147483647 |
 
-Example (real output):
+Every operation is logged on its own line in the format of the specification,
+`[seconds since start] P2 put item 17 (count=3/5)`. Example (real output, the instructor's required
+case, from `docs/evidence/b2-pc-buffer1-p2-c2.txt`, shortened):
 
 ```text
-$ ./minios sync prodcons -p 2 -c 1 -b 2 -n 5
-Producer-consumer: 2 producers, 1 consumer, buffer size 2, 5 items
-Events (buffer order):
-     1 PUT  P1   item=1 slot=0 count=1/2
-     2 PUT  P1   item=2 slot=1 count=2/2
-     3 TAKE C1   item=1 slot=0 count=1/2
-     4 TAKE C1   item=2 slot=1 count=0/2
-     5 PUT  P2   item=4 slot=0 count=1/2
-     6 PUT  P1   item=3 slot=1 count=2/2
-     7 TAKE C1   item=4 slot=0 count=1/2
-     8 TAKE C1   item=3 slot=1 count=0/2
-     9 PUT  P2   item=5 slot=0 count=1/2
-    10 TAKE C1   item=5 slot=0 count=0/2
-Produced: 5 items, checksum 15
-Consumed: 5 items, checksum 15
-Per producer: P1=3 P2=2
-Per consumer: C1=5
-Exactly once: all 5 item IDs (1-5) put once and taken once
+$ ./minios sync pc -p 2 -c 2 -b 1 -n 20 --seed 1
+Bounded buffer: 2 producers, 2 consumers, buffer size 1, 20 items, seed 1
+[0.0002] P2 put item 11 (count=1/1)
+[0.0003] C2 got item 11 (count=0/1)
+[0.0003] P1 put item 1 (count=1/1)
+[0.0004] C1 got item 1 (count=0/1)
+[0.0004] P2 put item 12 (count=1/1)
+[0.0005] C2 got item 12 (count=0/1)
+...
+[0.0043] P2 put item 20 (count=1/1)
+[0.0043] C2 got item 20 (count=0/1)
+Produced: 20 items, checksum 210
+Consumed: 20 items, checksum 210
+Per producer: P1=10 P2=10
+Per consumer: C1=10 C2=10
+Seeded sleeps (us, 0-200 before each operation): P1=1101 P2=921 C1=753 C2=839
+Exactly once: all 20 item IDs (1-20) put once and taken once
 FIFO: every take returned the oldest item in the buffer
-Invariant checks: 10 passed (0 <= count <= 2, count = puts - takes)
-Max buffer fill: 2/2
-Elapsed time: 0.271 ms
+Invariant checks: 40 passed (0 <= count <= 1, count = puts - takes)
+Max buffer fill: 1/1
+Elapsed time: 4.347 ms
 Result: VERIFIED
 ```
 
-Each event line has the event number, the operation (`PUT` by producer `Pi`, `TAKE` by consumer `Ci`),
-the item ID, the slot used, and the buffer count after the operation. Item 4 was put before item 3,
-so it was also taken first (FIFO). The buffer was completely full after events 2 and 6, and empty
-after events 4, 8 and 10.
+- A producer line is `P<i> put item <id>`, a consumer line `C<i> got item <id>`; `count` is the
+  number of items in the buffer after the operation. The specification shows only the producer
+  line; the consumer wording `got` is our choice.
+- The log is in buffer order, so the timestamps never decrease.
+- The `Seeded sleeps` line gives each thread's total planned sleep time. It depends only on the
+  seed, not on the interleaving, so the same seed always prints the same line
+  (`docs/evidence/b2-pc-buffer1-p2-c2.txt`, part 6), while the order of the operations differs.
 
 ### Design
 
-- **Work split:** items have unique IDs 1..n. Producer *i* creates a contiguous range of
-  ⌊n/p⌋ IDs, and the first n mod p producers get one extra; consumers share the takes the same way.
+- **Work split:** items have unique IDs 1..N. Producer *i* creates a contiguous range of
+  ⌊N/P⌋ IDs, and the first N mod P producers get one extra; consumers share the takes the same way.
   Uneven splits are therefore exact (31 items over 3 producers: 11/10/10). A thread whose share
   is 0 simply finishes.
 - **Synchronization:** three objects, each with one job:
@@ -509,42 +536,46 @@ after events 4, 8 and 10.
     and everything recorded with an operation.
   - A producer does `wait(empty)` → lock → put at `tail` → unlock → `post(full)`.
     A consumer does `wait(full)` → lock → take from `head` → unlock → `post(empty)`.
+- **Seeded sleeps:** before every put and every take, a thread sleeps a random 0–200 µs
+  (`PRODCONS_MAX_SLEEP_US`) outside every lock. Producer *i* uses stream *i* and consumer *j* stream
+  P + *j* of the seed. The sleeps make different interleavings visible, for example consumers
+  overtaking each other, without making a run slow.
 - **Why the mutex is still needed:** with a buffer of one slot, the two semaphores alone already
   let only one thread at a time touch the buffer. With more slots, several producers (or consumers)
   can pass their semaphore together. Without the mutex they would then write the same `tail` (or
-  read the same `head`). Removing the mutex as an experiment confirmed this: TSan reported the race
-  for `-b 8 -p 4 -c 4`, and the program's own assertions stopped every run with
-  `count != puts - takes` or `FIFO order violated`.
-- **Event log without data races:** each put/take appends an event to an in-memory log while
-  `buffer_lock` is held. No worker thread writes to stdout. The log order is exactly the order in
-  which the buffer was changed, and the main thread prints it after joining all threads.
+  read the same `head`).
+- **Event log without data races:** each put/take appends an event (with its monotonic timestamp)
+  to an in-memory log while `buffer_lock` is held. No worker thread writes to stdout. The log order
+  is exactly the order in which the buffer was changed, and the main thread prints it after joining
+  all threads.
 - **Assertions after every operation** (with the mutex held):
   `0 ≤ count ≤ buffer size`, `count = puts − takes`, `(head + count) mod size = tail`, the item ID
-  is in range, and at most 2·n operations happen. For FIFO, every item carries the sequence number of
+  is in range, and at most 2·N operations happen. For FIFO, every item carries the sequence number of
   its put, and the k-th take must return the item of the k-th put. A violation stops the run with an
   error; it does not call `abort()`, so all threads are still joined and freed.
 - **Final verification** (main thread, after all joins):
-  - produced = consumed = n;
-  - both checksums (sums of the item IDs) equal n(n+1)/2;
-  - **per item ID**, every ID 1..n was put exactly once and taken exactly once, checked with two
-    per-ID tables, not just through the totals;
+  - **count:** produced = consumed = N;
+  - **checksum:** both checksums (sums of the item IDs) equal N(N+1)/2;
+  - **ID:** every ID 1..N was put exactly once and taken exactly once, checked with two per-ID
+    tables, not just through the totals;
   - the buffer is empty.
-  Only then is the result `VERIFIED`; otherwise it is `FAILED`, with `prodcons: verification failed`
+  Only then is the result `VERIFIED`; otherwise it is `FAILED`, with `pc: verification failed`
   on stderr and exit status 1.
 - **Shutting down safely:** on any error, including the time limit, the thread that detects it
   records the message and calls `csem_close` on both semaphores. Every thread blocked in a wait
   wakes with `ECANCELED` and returns, so all threads can be joined and nothing deadlocks.
-  - Waits use `csem_timedwait` with the run deadline (`SYNC_TIME_LIMIT_MS`, 25 s), so even a thread
-    nobody would wake stops in time.
+  - Waits use `csem_timedwait` with the run deadline, so even a thread nobody would wake stops in
+    time.
   - If `pthread_create` fails part-way, the threads already started (which may be waiting for
     partners that will never exist) are released the same way.
-- **Limits:** producers + consumers ≤ 62, so with main the program stays at 63 of the 64 allowed
-  threads. The slowest valid case (62 threads, buffer 1, 100,000 items) takes about 3.4 s.
+- **Limits:** producers + consumers ≤ 62. At most 10,000 items: every item costs two seeded sleeps
+  of up to 200 µs, and the slowest valid case (1 producer, 1 consumer, 10,000 items) takes about
+  2 s, also under TSan.
 
 ### Custom semaphore `csem_t` (`src/sync/csem.h`)
 
 Built only from a `pthread_mutex_t` and a `pthread_cond_t`; POSIX `sem_t` is not used. It is a
-separate module, so B4 (Sleeping Barber) can reuse it.
+separate module, reused by B3 (waiter strategy) and B4 (Sleeping Barber).
 
 | Function | Behaviour |
 |----------|-----------|
@@ -556,6 +587,8 @@ separate module, so B4 (Sleeping Barber) can reuse it.
 | `csem_getvalue(&s, &v)` | Reads the value, for assertions and tests |
 | `csem_destroy(&s)` | Returns `EBUSY` while threads are still blocked; otherwise frees the resources. Any later call returns `EINVAL` |
 
+- The four functions the specification requires are `csem_init`, `csem_wait`, `csem_post` and
+  `csem_destroy`; the others are additions for timeouts, shutdown and tests.
 - Every function returns 0 or an error code, like the pthread functions. None of them prints or aborts.
 - The wait loop is `while (value == 0 && !closed)`, not `if`. A spurious wakeup, or another thread
   taking the unit first, sends the waiter back to sleep instead of letting the value go negative.
@@ -563,80 +596,101 @@ separate module, so B4 (Sleeping Barber) can reuse it.
 
 ### Recorded evidence
 
-`docs/evidence/b2-prodcons-buffer1-p2-c2.txt` holds the instructor's required test: buffer size 1,
+`docs/evidence/b2-pc-buffer1-p2-c2.txt` holds the instructor's required test: buffer size 1,
 two producers, two consumers, 20 items. It contains:
-- the exact command and its complete event log;
-- the sorted item IDs from all `PUT` lines and from all `TAKE` lines (both are exactly 1..20, with no
+- the exact command and its complete log;
+- the sorted item IDs from all `put` lines and from all `got` lines (both are exactly 1..20, with no
   duplicates), which shows exactly-once delivery from the logs alone;
-- the `PUT` and `TAKE` orders side by side (identical: FIFO);
-- the result of the test-suite log checker.
+- the `put` and `got` orders side by side (identical: FIFO);
+- the result of the test-suite log checker;
+- three more runs of the same case with 100 items and different seeds;
+- the seed reproducibility runs (same seed: same sleep totals, different operation order).
 
 ## Module B3: Dining Philosophers
 
-> **Provisional interface.** As for B1 and B2, the syntax is an interim interface until §5 is
-> published, and it lives only in `src/sync/cli.c`. The central-waiter design of the waiter mode is
-> also a provisional design decision (see [The three modes](#the-three-modes)).
-
 ```bash
-./minios sync philosophers [--mode naive|ordered|waiter] [-n philosophers] [-m meals]
+./minios sync philo -n PHILOSOPHERS -m MEALS --strategy naive|ordered|waiter [--seed S]
 ```
 
-| Option | Meaning | Default | Accepted values |
-|--------|---------|---------|-----------------|
-| `--mode` | `naive`, `ordered` or `waiter` | `ordered` | — |
-| `-n` | Philosophers (one real POSIX thread each) | `5` | 2–62 (62 philosophers + watchdog + main = 64 threads) |
-| `-m` | Meals per philosopher | `3` | 1–100 |
+| Option | Meaning | Accepted values |
+|--------|---------|-----------------|
+| `-n` | Philosophers (one real POSIX thread each) | 2–62 (62 philosophers + watchdog + main = 64 threads) |
+| `-m` | Meals per philosopher | 1–100 |
+| `--strategy` | `naive`, `ordered` or `waiter` | — |
+| `--seed` | Seed for the think and eat durations (default 1) | 0–2147483647 |
 
 Philosopher *p* sits between fork *p* (its left fork) and fork (*p* + 1) mod *n* (its right fork).
-Each fork is a `pthread_mutex_t`. Every philosopher repeats, for each meal:
-1. think (1 ms);
+Every philosopher repeats, for each meal:
+1. think for a seeded 1–3 ms (the duration is printed: `THINK ms=2`);
 2. become hungry;
-3. wait for and take its forks;
-4. eat (2 ms);
-5. put both forks down.
+3. wait for and take its forks (waiter: first a seat at the table);
+4. eat for a seeded 1–3 ms;
+5. put both forks down (waiter: then give the seat back).
+
+The durations come from the philosopher's own stream of the seed, so the same seed gives every
+philosopher the same think and eat durations (`docs/evidence/b3-philo-runs.txt`, part 5).
 
 Exit status: 0 when every philosopher ate all meals (`Result: VERIFIED`), 2 when the watchdog
-detects a deadlock, and 1 for invalid arguments and other errors (one stderr line).
+suspects a deadlock, and 1 for invalid arguments and other errors (one stderr line).
 
-### The three modes
+### The three strategies
 
-| Mode | Fork acquisition | Deadlock? |
-|------|------------------|-----------|
-| `naive` | Left fork, then right fork | Yes: circular wait (exit status 2) |
-| `ordered` | Lower-numbered fork first (global resource ordering) | No |
-| `waiter` | Ask a central waiter for *both* forks. It reserves both at once or makes the philosopher wait holding nothing. Then lock both reserved forks without waiting | No |
+| Strategy | Forks are | Acquisition | Deadlock? |
+|----------|-----------|-------------|-----------|
+| `naive` | `pthread_mutex_t` | Left fork, then right fork | Yes: circular wait (exit status 2) |
+| `ordered` | `pthread_mutex_t` | Lower-numbered fork first (global resource ordering) | No |
+| `waiter` | binary `csem_t` | A `csem_t` seat semaphore admits at most *n* − 1 philosophers; then left fork, then right fork | No |
 
-**Naive mode** demonstrates a real deadlock. If every philosopher holds its left fork, each one
-blocks forever on its right fork, which its neighbour holds. To make this interleaving reproducible,
-each philosopher waits after taking its left fork in its first meal (a start-up rendezvous on a
-condition variable) until all philosophers hold their left fork.
+**Naive** demonstrates a real deadlock. Every philosopher takes its left fork, then its right fork.
+If every philosopher holds its left fork, each one blocks forever on its right fork, which its
+neighbour holds. To make this interleaving reproducible, each philosopher waits after taking its
+left fork in its first meal (a start-up rendezvous on a condition variable) until all philosophers
+hold their left fork.
 - The rendezvous does not create the deadlock. It only makes the interleaving that leads to it
   certain, instead of rare.
 - The deadlock itself is the threads blocked in `pthread_mutex_lock` on each other's forks.
 - The program never fakes the result: the watchdog report is a snapshot of who really holds and
   waits for which fork.
 
-**Ordered mode** numbers the forks and always takes the lower-numbered fork first. For
+**Ordered** numbers the forks and always takes the lower-numbered fork first. For
 philosophers 0 … *n* − 2 that is the left fork; philosopher *n* − 1 takes fork 0 (its right fork)
 before fork *n* − 1.
 
-**Waiter mode** puts a central waiter in charge of fork allocation. The waiter is a mutex (the
-table's state lock) plus a condition variable, and it keeps a reservation table with one entry per
-fork. A hungry philosopher asks for its two forks together (`ASK`):
-- If both forks are unreserved, the waiter reserves **both in the same critical section** (`GRANT`).
-  No other request can see one fork reserved and the other not.
-- If either fork is reserved, the philosopher sleeps on the waiter's condition variable while
-  holding **no fork at all**. It is woken when forks are returned.
-- After the grant, the philosopher locks its two fork mutexes. They are reserved for it, so nobody
-  else can hold them. It uses `pthread_mutex_trylock`, which never waits. A trylock failure would
-  mean the waiter's bookkeeping is wrong and is reported as an invariant violation.
-- After eating, it unlocks both forks and then returns both reservations (`RETURN`), which wakes
-  the waiting philosophers.
+**Waiter** follows the specification: a semaphore admits at most *n* − 1 philosophers to the table
+at the same time.
+- `seats` is a `csem_t` initialized to *n* − 1. A hungry philosopher logs `ASK`, waits on `seats`
+  while holding no fork, and logs `SEATED seated=k/(n−1)` once admitted.
+- A seated philosopher takes its **left fork, then its right fork**, exactly like naive, each with a
+  blocking wait (`WAIT`, `TAKE`).
+- After eating it puts both forks down, logs `LEAVE` and posts `seats`. `LEAVE` is logged before the
+  post, so the logged number of seated philosophers can never exceed *n* − 1.
+- Each fork is a **binary `csem_t`** (initialized to 1: the fork lies on the table). Taking a fork is
+  `csem_timedwait`, putting it down is `csem_post`.
 
-This is not a copy of ordered mode. The order in which the two forks are locked plays no role:
-locking a granted fork can never wait. Deadlock freedom comes from the waiter granting both forks
-together. The detailed course specification is not available, so this central-allocation design
-is our provisional interpretation of "waiter".
+This is not a copy of ordered: the forks are taken in the cyclic left-then-right order, and
+philosopher *n* − 1 takes fork *n* − 1 before fork 0 (the checker verifies both). Deadlock freedom
+comes only from the seat limit.
+
+**Why the forks of the waiter are semaphores, not mutexes.** With mutex forks, the waiter strategy
+would still be deadlock-free, but its lock order is cyclic: fork 0 is locked while fork 1 is held …
+and fork 0 while fork *n* − 1 is held. ThreadSanitizer's lock-order detector, which knows nothing
+about the seat limit, reports exactly that. We checked it with a standalone program (mutex forks,
+left then right, at most *n* − 1 seated): it finishes every meal without deadlocking, and TSan still
+reports `lock-order-inversion (potential deadlock)` with the cycle M0 ⇒ M1 ⇒ M2 ⇒ M3 ⇒ M4 ⇒ M0
+(source and output in `docs/evidence/b3-philo-tsan.txt`, part 3). The course requires a clean TSan
+run with every detector on, and no detector may be switched off or suppressed. So the waiter's
+forks are binary `csem_t` semaphores, the textbook formulation (`semaphore fork[n]`):
+- A fork is then a resource handed from one thread to another, not a lock owned by one thread.
+  No philosopher holds a mutex while it waits for another one: the `csem_t` internal mutex is held
+  only inside `csem_*` calls.
+- The mutual exclusion is still real: a fork semaphore has one unit, so only one philosopher can
+  hold it, and the program checks it (owner table, see below).
+- TSan's data-race detector still sees every access. The semaphore's mutex orders a `post` and the
+  following `wait` (*happens-before*), and every shared field is protected by the state lock.
+- Semaphores can be closed. On an error or the time limit, `csem_close` wakes every philosopher
+  blocked on a seat or a fork, so all threads are joined.
+- Naive and ordered keep `pthread_mutex_t` forks: naive must show the real mutex deadlock, and
+  ordered shows that a non-cyclic lock order passes TSan's lock-order detector.
 
 ### Coffman conditions
 
@@ -644,52 +698,56 @@ A deadlock needs all four Coffman conditions at the same time:
 
 | Condition | Meaning | Here |
 |-----------|---------|------|
-| Mutual exclusion | A resource can be used by only one thread at a time | A fork is a mutex: one holder |
+| Mutual exclusion | A resource can be used by only one thread at a time | A fork (mutex or one-unit semaphore) has one holder |
 | Hold and wait | A thread holds one resource while waiting for another | A philosopher holds one fork while waiting for the second |
 | No preemption | A resource cannot be taken away; only its holder releases it | Nobody can take a fork from a philosopher |
 | Circular wait | A cycle of threads, each waiting for a resource held by the next | P0 waits for P1's fork, P1 for P2's, …, P(n−1) for P0's |
 
-Removing any one condition makes deadlock impossible. The modes differ in which one they remove:
+Removing any one condition makes deadlock impossible. The strategies differ in how they prevent it:
 
 - **Naive** allows all four. The watchdog report shows the circular wait.
-- **Ordered** keeps mutual exclusion, hold-and-wait and no preemption, but breaks **circular wait**.
+- **Ordered** keeps mutual exclusion, hold-and-wait and no preemption, but breaks **circular wait**
+  by resource ordering.
   - Every philosopher acquires forks in increasing number order.
   - In a wait cycle, each thread would wait for a higher-numbered fork than one it already holds.
     Following the cycle, fork numbers would strictly increase all the way around and return to the
     start, which is impossible.
-  - So no cycle can ever form, whatever the timing.
-- **Waiter** keeps mutual exclusion and no preemption, but breaks **hold and wait**.
-  - A philosopher waits only for the grant, and while waiting it holds no fork.
-  - Once granted, it has both forks reserved and locks them without ever waiting. So no
-    philosopher ever holds one fork while waiting for another.
-  - Without hold-and-wait, there is no thread that holds something while blocked, so no wait-for
-    cycle can exist either. The independent log checker verifies that every `ASK` happens while
-    the philosopher holds no fork.
+- **Waiter** keeps mutual exclusion, hold-and-wait and no preemption, and also prevents
+  **circular wait**, but by limiting how many threads compete, not by ordering:
+  - A circular wait among the philosophers needs all *n* of them in the cycle, each holding exactly
+    one fork (its left one) and waiting for the next. The seats admit at most *n* − 1.
+  - With at most *n* − 1 seated philosophers and *n* forks, by the pigeonhole principle at least one
+    seated philosopher can get both of its forks, eat and release them. So the system always
+    progresses, and no cycle can close.
+  - The program asserts seated ≤ *n* − 1 after every admission, and the independent log checker
+    replays the seat count.
 
 ### Watchdog and shutdown
 
 - A separate watchdog thread checks, on `CLOCK_MONOTONIC`, how long it has been since the last
-  philosopher state change. A state change is any logged event: think, hungry, wait, take, eat,
-  release, ask, grant, return, done.
+  philosopher state change. A state change is any logged event: think, hungry, ask, seated, wait,
+  take, eat, release, leave, done.
 - It wakes on every state change and at least every 50 ms. After **2 seconds without progress**
-  it declares the run stalled.
-- The main thread then takes a snapshot under the state lock and prints, for every philosopher,
-  the forks it holds and the fork it waits for, plus the circular wait it finds in the wait-for
-  graph. The process then ends with **exit status 2**:
+  it declares the run stalled. It runs in every strategy; only naive ever stalls.
+- The main thread then takes a snapshot under the state lock and prints `DEADLOCK suspected`, then,
+  for every philosopher, the forks it holds and the fork it waits for, plus the circular wait it
+  finds in the wait-for graph. The process then ends with **exit status 2**
+  (`docs/evidence/b3-philo-runs.txt`, part 1):
 
 ```text
-$ ./minios sync philosophers --mode naive -n 5 -m 3
-Dining philosophers (naive): 5 philosophers, 3 meals each
+$ ./minios sync philo -n 5 -m 3 --strategy naive --seed 1
+Dining philosophers (naive): 5 philosophers, 3 meals each, seed 1
 Events:
-     1      0.098 ms P0  THINK
+     1      0.057 ms P0  THINK   ms=2
      ...
-    20      3.403 ms P3  TAKE    fork=3
-    21      3.404 ms P3  WAIT    fork=4
-    22      3.416 ms P4  WAIT    fork=0
-    23      3.426 ms P1  WAIT    fork=2
-    24      3.440 ms P0  WAIT    fork=1
-    25      3.444 ms P2  WAIT    fork=3
-Watchdog: no progress for 2011 ms (CLOCK_MONOTONIC), run stalled
+    20      3.408 ms P4  TAKE    fork=4
+    21      3.479 ms P4  WAIT    fork=0
+    22      3.519 ms P1  WAIT    fork=2
+    23      3.537 ms P2  WAIT    fork=3
+    24      3.588 ms P0  WAIT    fork=1
+    25      3.611 ms P3  WAIT    fork=4
+DEADLOCK suspected
+Watchdog: no progress for 2006 ms (CLOCK_MONOTONIC)
   P0 holds fork 0, waits for fork 1
   P1 holds fork 1, waits for fork 2
   P2 holds fork 2, waits for fork 3
@@ -700,7 +758,7 @@ Meals eaten before the stall: 0 of 15
 Result: DEADLOCK
 ```
 
-and `philosophers: deadlock detected by the watchdog` on stderr.
+and `philo: deadlock suspected by the watchdog` on stderr.
 
 **Why the process ends instead of joining the threads.** Deadlocked philosophers are blocked inside
 `pthread_mutex_lock`, and no valid pthread operation can release them:
@@ -713,40 +771,34 @@ flushed and the process ends with `_Exit(2)`, which lets the operating system re
 threads and their memory.
 
 The other stop paths:
-- **Safe modes and errors:** philosophers stop cooperatively. They check a stop flag before every
-  meal, and the waiter's condition variable is broadcast when the run stops. Then they are joined
-  and everything is freed.
-  - The time budget is 25 s (`SYNC_TIME_LIMIT_MS`). It is reported as
-    `philosophers: time limit exceeded (25000 ms)`, exit status 1.
-  - The slowest valid run (62 philosophers × 100 meals) takes under 1 s.
+- **Ordered, waiter and errors:** philosophers stop cooperatively. They check a stop flag before
+  every meal; in waiter mode the seat and fork semaphores are closed, which wakes every blocked
+  philosopher. Then they are joined and everything is freed.
+  - The 25 s budget is reported as `philo: time limit exceeded (25000 ms)`, exit status 1.
+  - The slowest valid run (62 philosophers × 100 meals) takes about 1 s with ordered and 1.5 s
+    with waiter.
 - **Thread-creation failure:** the run stops the same way. In naive mode the start-up rendezvous is
   cancelled, so philosophers that already hold their left fork put it down and exit.
-- **Error while threads are blocked:** if the time limit or another error hits while threads are
-  still blocked after a 1 s grace period, the error line is printed and the process ends with
-  exit status 1, never hanging.
+- **Error while threads are blocked (naive):** if the time limit or another error hits while
+  threads are still blocked on fork mutexes after a 1 s grace period, the error line is printed and
+  the process ends with exit status 1, never hanging.
 
 ### Invariants and measurements
 
 Checked by the program under the state lock (a violation stops the run with an error):
-- **A fork is never held by two philosophers.** The owner table must say "free" when a mutex lock
-  returns. The owner entry is cleared before the mutex is unlocked.
+- **A fork is never held by two philosophers.** The owner table must say "free" when a fork wait
+  returns. The owner entry is cleared before the fork is put down.
 - **A philosopher eats only while it holds both of its forks.**
-- **Waiter mode:**
-  - a grant reserves two forks that were both unreserved;
-  - a fork is locked only by its grantee, and the trylock must succeed;
-  - only granted forks are returned;
-  - at most ⌊*n*/2⌋ grants exist at once.
+- **Waiter:** at most *n* − 1 philosophers are seated at once, and nobody leaves the table while
+  holding a fork.
 
 Checked after the run: every philosopher ate exactly `-m` meals, and the total equals *n* × *m*.
 
-**Maximum wait.** For each meal the program measures, on the monotonic clock:
-- start: the moment the philosopher becomes hungry, which is after thinking and before asking the
-  waiter or reaching for a fork;
-- end: the moment it holds both forks and starts eating.
-
-The difference includes the time spent waiting for the waiter's grant (waiter mode) and for each
-fork. The table shows the longest and the average of these waits per philosopher. Thinking and
-eating time are not part of the wait.
+**Meals and longest wait.** Both safe strategies print, per philosopher, the number of meals and
+the longest and the average wait. A wait is measured on the monotonic clock from the moment the
+philosopher becomes hungry (after thinking, before asking for a seat or reaching for a fork) to the
+moment it holds both forks and starts eating. It includes the wait for a seat (waiter) and for each
+fork; thinking and eating time are not part of it.
 
 The independent checker `tests/check-philosophers-log.awk` replays the printed event log and checks
 the same properties again, without trusting the program's summary. See [Module B3 tests](#module-b3-tests).
@@ -754,71 +806,68 @@ the same properties again, without trusting the program's summary. See [Module B
 ### Deadlock freedom vs starvation freedom
 
 - **Deadlock freedom** means the system as a whole never gets stuck: some philosopher can always
-  make progress. Ordered and waiter modes guarantee this by construction (see above).
+  make progress. Ordered and waiter guarantee this by construction (see above).
 - **Starvation freedom** is stronger: *every* philosopher eventually eats. A deadlock-free
   system can still starve one philosopher. Its neighbours could keep winning the shared forks
   forever while the system as a whole keeps progressing.
-- Neither mode here guarantees starvation freedom:
+- Neither strategy here guarantees starvation freedom:
   - pthread mutexes are not FIFO, so a released fork can go to any waiting thread;
-  - the central waiter has no queue. When forks are returned it wakes every waiting philosopher,
-    and whoever re-checks first and finds both forks free gets them. A philosopher between two
-    busy neighbours can be overtaken again and again.
+  - `csem_post` wakes one waiter with `pthread_cond_signal`, and a thread that arrives at that
+    moment can take the unit first, so the seat and fork semaphores are not FIFO either.
 - The tests show that every philosopher finished its meals **in the runs that were made**. That
-  is evidence, not a proof. A finite number of passing runs cannot show that no philosopher can
-  ever be delayed without bound. A guarantee would need a fair policy, for example FIFO tickets
-  in the waiter, or not granting a fork that an older waiting request needs.
+  is evidence, not a proof. A guarantee would need a fair policy, for example FIFO tickets for the
+  seats and forks.
 
 ### Fairness observations
 
-Recorded in `docs/evidence/b3-philosophers-runs.txt` (5 philosophers × 20 meals, three runs per mode):
-- **Ordered mode is asymmetric by position.** In all three runs, P0 and P4 had the two highest
-  average waits (2.5–3.4 ms; the others 1.8–2.6 ms). In two of the runs they also had the two
-  longest maximum waits (8.0–11.0 ms, against at most 6.5 ms for the others). Both take fork 0
-  first, so they compete for the same first fork.
-- **The central waiter shows no fixed positional disadvantage.** The philosopher with the longest
-  maximum wait changes from run to run (P3, P0, P3). Its maximum waits are not smaller, though
-  (3.3–13.7 ms): without a queue, a hungry philosopher can be overtaken several times in a row
-  by its neighbours.
-- **Total waiting is similar** (2.3–2.6 ms average per run in both modes). At most 2 of 5
-  philosophers ate at once, which is the maximum possible, and the waiter granted at most
-  2 fork pairs at once.
-- **No philosopher starved in any recorded run.** With 62 philosophers the spread of maximum waits
-  grows (up to about 14–15 ms in both modes), but all meals were eaten.
+Recorded in `docs/evidence/b3-philo-runs.txt` (5 philosophers × 20 meals, seeds 1, 2 and 3 for each
+safe strategy):
+
+| Strategy | Average wait per philosopher | Longest wait per philosopher | Elapsed |
+|----------|------------------------------|------------------------------|---------|
+| ordered | 1.29–3.06 ms | 3.62–8.43 ms | 135–152 ms |
+| waiter | 2.35–4.98 ms | 6.82–12.67 ms | 154–188 ms |
+
+- **Ordered is asymmetric by position.** In all three runs, P0 and P4 had the two highest average
+  waits (2.24–3.06 ms; the others 1.29–1.98 ms). Both take fork 0 first, so they compete for the
+  same first fork.
+- **Waiter shows no fixed positional disadvantage, but longer waits.** The philosopher with the
+  longest wait changes from run to run (P3, P0, P3), and the averages of the five philosophers
+  are close to each other within a run. All waits are longer than with ordered, and the waiter's
+  measured wait also contains the wait for a seat: with 4 seats for 5 philosophers, a hungry
+  philosopher often has to wait for one before it can reach for a fork. We did not measure the
+  seat and fork parts separately, so the exact cause of the difference is not established.
+- Both strategies reached the maximum of 2 of 5 philosophers eating at once, and the waiter seated
+  4 of 5 at most.
+- **No philosopher starved in any recorded run**, also with 62 philosophers (longest waits about
+  9–11 ms in both strategies).
 
 ### ThreadSanitizer
 
-Both safe modes run under `make tsan` with **every** TSan check on, the lock-order
+Both safe strategies run under `make tsan` with **every** TSan check on, the lock-order
 (potential-deadlock) detector included, and with no suppressions:
-- **Ordered mode:** the lock order is always lower fork, then higher fork, so the lock-order graph
-  has no cycle.
-- **Waiter mode:**
-  - the reservation is done under one mutex;
-  - the reserved forks are then taken with `pthread_mutex_trylock`, which cannot wait and so
-    cannot take part in a lock-order cycle;
-  - there is no data race, because every shared field is protected by the state lock.
-- Repeated runs (6 each, 2–9 philosophers) produced no TSan report in either mode
-  (`docs/evidence/b3-philosophers-tsan.txt`).
-- The naive mode is not run under TSan, because it deadlocks by design.
+- **Ordered:** the lock order is always lower fork, then higher fork, so the lock-order graph has no
+  cycle.
+- **Waiter:** no mutex is ever held while another one is awaited (forks and seats are `csem_t`), so
+  there is no lock-order cycle; and there is no data race, because every shared field is protected
+  by the state lock or by a semaphore's own mutex.
+- Repeated runs (5 seeds each, 2–9 philosophers) produced no TSan report
+  (`docs/evidence/b3-philo-tsan.txt`, part 2).
+- The naive strategy is not run under TSan, because it deadlocks by design.
 
 ## Module B4: Sleeping Barber
 
 Our personal variant (v = 12) is the Sleeping Barber problem.
 
-> **Provisional interface.** The detailed specification (§5/§8) is not available yet. The command
-> syntax, the option set, the arrival and haircut model and the output format below are interim
-> design decisions. They live in `src/sync/cli.c`; the threaded code is `src/sync/barber.c`.
-
 ```bash
-./minios sync barber [-c customers] [-s chairs] [--seed n] [-w arrival-window-ms] [-t haircut-ms]
+./minios sync barber -c CHAIRS -n CUSTOMERS [--seed S]
 ```
 
-| Option | Meaning | Default | Accepted values |
-|--------|---------|---------|-----------------|
-| `-c` | Customers (one real POSIX thread each) | `10` | 1–62 (62 customers + barber + main = 64 threads) |
-| `-s` | Chairs in the waiting room | `3` | 1–62 |
-| `--seed` | Seed for the simulated arrival times and haircut lengths | `12` | 0–2147483647 |
-| `-w` | Arrivals are spread over 0 … *w* ms after the start | `50` | 0–5000 |
-| `-t` | Longest haircut; each haircut takes ⌊*t*/2⌋ … *t* ms (at least 1) | `5` | 1–200 |
+| Option | Meaning | Accepted values |
+|--------|---------|-----------------|
+| `-c` | Chairs in the waiting room | 1–62 |
+| `-n` | Customers (one real POSIX thread each) | 1–62 (62 customers + barber + main = 64 threads) |
+| `--seed` | Seed for the arrival intervals and haircut lengths (default 1) | 0–2147483647 |
 
 ### The problem
 
@@ -826,24 +875,30 @@ A barber shop has one barber, one barber chair and a waiting room with a fixed n
 - When there are no customers, the barber sleeps in his chair.
 - An arriving customer who finds the barber asleep wakes him.
 - If the barber is busy, the customer sits down in a free waiting chair.
-- If every waiting chair is taken, the customer leaves without a haircut.
+- If every waiting chair is taken, the customer leaves at once without a haircut (*turned away*).
 - When the barber finishes a haircut, he takes the next waiting customer. If nobody is waiting,
   he goes back to sleep.
 
 The difficulty is to coordinate this without races or lost wake-ups:
 - two customers must not take the same last chair;
 - a customer must not sit down just as the barber decides to sleep and then never be served;
-- the barber must not cut two customers at once;
+- the barber must not cut two customers at once, or cut without a customer;
 - the barber must not spin in a loop checking for customers (busy waiting).
 
 ### How it is implemented
 
 - **Threads:** one barber thread and one thread per customer.
-- **Waiting room:** an explicit FIFO queue of customer IDs with `-s` places. It is protected by
+- **Random arrivals (seeded):** before any thread starts, the main thread draws from one stream of
+  the seed, customer by customer: the gap since the previous arrival (0–8 ms; customer 0: since the
+  start) and the haircut length (3–8 ms). Customer *i* sleeps until its planned arrival time, which
+  is printed (`ARRIVE planned=27ms`). Haircuts are a little longer than the average gap, so the room
+  fills up now and then and some customers are turned away. The plan is written before
+  `pthread_create`, so no PRNG state is shared, and the same seed always gives the same plan.
+- **Waiting room:** an explicit FIFO queue of customer IDs with `-c` places. It is protected by
   the mutex `room_lock`, which also protects the barber's chair, every customer's outcome, the
   counters and the event log.
-- **Sleeping without busy waiting:** `waiting` is a `csem_t` (the B2 semaphore, reused unchanged)
-  that counts customers in the queue.
+- **Sleeping without busy waiting:** `waiting` is a `csem_t` (the project's semaphore, B2) that
+  counts customers in the queue.
   - When the queue is empty, the barber logs `SLEEP` and blocks in `csem_timedwait(&waiting)`.
   - A customer who sits down posts `waiting`, which wakes him. If the barber was asleep, that
     customer also logs `WAKE`.
@@ -851,80 +906,76 @@ The difficulty is to coordinate this without races or lost wake-ups:
     the barber blocks, the wait returns at once.
 - **Haircut finished:** `done[i]` is a `csem_t` per customer. Customer *i* blocks on it while
   waiting and while in the chair; the barber posts it when the haircut is over.
-- **Customer:** sleeps until its seeded arrival time, then, under `room_lock`:
-  - if all chairs are taken: `LEAVE`, and the outcome is *left*;
+- **Customer:** sleeps until its planned arrival time, then, under `room_lock`:
+  - if all chairs are taken: `LEAVE ... turned away`, at once;
   - otherwise: it joins the queue (`WAIT`), wakes the barber if he sleeps (`WAKE`), posts
     `waiting` and waits on `done[i]`. When it is released it logs `DEPART`, and the outcome is
     *served*.
-- **Barber:** wakes, takes the **oldest** waiting customer (`CALL`), cuts (`START` … `FINISH`, a
-  seeded duration), posts that customer's `done` semaphore, and repeats.
-- **Closing:** after every customer thread has finished, which means every customer has its
-  final outcome, the main thread sets `closing` and posts `waiting` once more. The barber wakes,
-  finds the room empty, logs `CLOSE` and terminates, and the main thread joins him.
-- **Errors and the time limit** (25 s, `SYNC_TIME_LIMIT_MS`) close every semaphore. All blocked
-  threads wake with `ECANCELED` and are joined; no thread is left blocked. The slowest valid run
-  (62 customers served one by one at 200 ms) stays under 17.4 s.
+- **Barber:** wakes, takes the **oldest** waiting customer (`CALL`), cuts (`START` … `FINISH`, the
+  planned duration), posts that customer's `done` semaphore, and repeats.
+- **Closing (the program ends on its own):** after every customer thread has finished, which means
+  every customer has its final outcome, the main thread sets `closing` and posts `waiting` once more.
+  The barber wakes, finds the room empty, logs `CLOSE` and terminates, and the main thread joins him.
+- **Errors and the time limit** close every semaphore. All blocked threads wake with `ECANCELED`
+  and are joined; no thread is left blocked. The slowest valid run (62 customers, every gap and
+  haircut at its maximum) takes about 1 s.
 
-**Seeded sleeps.** Customer *i* draws its arrival time and its haircut length from its own PRNG
-stream, `util_rand_seed(seed, i)` (splitmix64 with an explicit per-thread state). No PRNG state
-is shared between threads.
-- The same seed always gives each customer the same arrival time and haircut length.
-- That does **not** make the run deterministic: the order in which threads are scheduled, and
-  therefore the exact event order, can still differ between runs with the same seed.
-- This generator is only for simulated durations. It is not the variant generator's algorithm
-  (§8.2, `src/variant/gen.c`).
+The seed fixes the plan, not the run: the order in which threads are scheduled, and therefore the
+exact event order, can still differ between runs with the same seed. In
+`docs/evidence/b4-barber-runs.txt` (part 4), seed 7 gives the same arrivals and haircuts twice; with
+seed 8, customers C2 and C3 both arrive at 9 ms and are served in the order C3, C2.
 
-Example (real output, `docs/evidence/b4-barber-runs.txt`):
+Example (real output, `docs/evidence/b4-barber-runs.txt`, shortened):
 
 ```text
-$ ./minios sync barber -c 10 -s 3 --seed 12 -w 50 -t 5
-Sleeping barber: 10 customers, 3 waiting chairs, seed 12, arrivals within 50 ms, haircuts 2-5 ms
+$ ./minios sync barber -c 3 -n 12 --seed 1
+Sleeping barber: 3 waiting chairs, 12 customers, seed 1, arrival gaps 0-8 ms, haircuts 3-8 ms
 Events:
-     1      0.093 ms BARBER  SLEEP
-     2      9.404 ms C9      ARRIVE  planned=9ms
-     3      9.404 ms C9      WAIT    waiting=1/3
-     4      9.405 ms C9      WAKE    barber
-     5      9.522 ms BARBER  CALL    C9 waiting=0/3
-     6      9.523 ms BARBER  START   C9 haircut=4ms
-     7     11.209 ms C1      ARRIVE  planned=11ms
-     8     11.210 ms C1      WAIT    waiting=1/3
-     9     13.657 ms BARBER  FINISH  C9
-    10     13.721 ms BARBER  CALL    C1 waiting=0/3
+     1      0.058 ms BARBER  SLEEP
+     2      7.146 ms C0      ARRIVE  planned=7ms
+     3      7.146 ms C0      WAIT    waiting=1/3
+     4      7.146 ms C0      WAKE    barber
+     5      7.207 ms BARBER  CALL    C0 waiting=0/3
+     6      7.207 ms BARBER  START   C0 haircut=3ms
      ...
-Customers: 10 (served 10, left 0)
-Served: C0 C1 C2 C3 C4 C5 C6 C7 C8 C9
-Left:
-Barber: 10 haircuts, one customer in the chair at a time; slept 4 times, woken 3 times by a customer
-Most customers waiting: 2 of 3 chairs
-Invariant checks: 50 passed (waiting <= chairs; one customer in the chair; FIFO; one outcome per customer)
-Elapsed time: 52.465 ms
+    41     33.345 ms C8      ARRIVE  planned=33ms
+    42     33.345 ms C8      WAIT    waiting=3/3
+    43     33.379 ms C9      ARRIVE  planned=33ms
+    44     33.380 ms C9      LEAVE   waiting=3/3 turned away
+     ...
+    66     61.861 ms BARBER  SLEEP
+    67     61.911 ms C11     DEPART  served
+    68     61.992 ms BARBER  CLOSE
+Customers: 12 (served 10, turned away 2)
+Served: C0 C1 C2 C3 C4 C5 C6 C7 C8 C11
+Turned away: C9 C10
+Served + turned away = customers: 10 + 2 = 12
+Barber: 10 haircuts, one customer in the chair at a time; slept 2 times, woken 1 time by a customer
+Most customers waiting: 3 of 3 chairs
+Invariant checks: 62 passed (waiting <= chairs; one customer in the chair; no haircut without a customer; FIFO; one outcome per customer)
+Elapsed time: 62.031 ms
 VERIFIED
 ```
 
-When the room is full, customers leave (`-c 20 -s 2 -w 0 -t 20`):
-
-```text
-     6      0.153 ms C1      WAIT    waiting=2/2
-     7      0.155 ms C2      ARRIVE  planned=0ms
-     8      0.155 ms C2      LEAVE   waiting=2/2
-```
-
-In the recorded runs the barber slept one time more than customers woke him. His last sleep ends
-with the closing post from the main thread, not with a customer.
+The barber's last sleep ends with the closing post from the main thread, not with a customer, so
+he sleeps one time more than customers wake him.
 
 ### Invariants and verification
 
-Checked by the program under `room_lock` (a violation stops the run with an error):
+Checked by the program under `room_lock` after every state change (a violation stops the run with
+an error):
 - the number of waiting customers is never above the number of chairs;
+- the barber never cuts without a customer: a haircut starts only for the customer he just called
+  from the waiting room;
 - only one customer is in the barber's chair at a time;
 - the barber calls waiting customers in FIFO order;
 - no customer is served twice;
 - a customer departs only after exactly one haircut.
 
 Checked after the run (`src/sync/cli.c`):
-- served + left = customers;
+- served + turned away = customers (printed as its own line);
 - every customer has exactly one final outcome;
-- every served customer had exactly one haircut, and every customer who left had none.
+- every served customer had exactly one haircut, and every customer turned away had none.
 
 Only if all of this holds is the **last line `VERIFIED`**. Otherwise the last line starts with
 `FAILED`, `barber: verification failed` goes to stderr, and the exit status is 1. `VERIFIED` is
@@ -1330,7 +1381,7 @@ $ ./minios variant 220201047 --refs
 make test        # build ./minios and the unit tests, then run every test
 make asan        # same tests with AddressSanitizer + UndefinedBehaviorSanitizer
 make tsan        # synchronized (safe) modes under ThreadSanitizer; any report fails
-make tsan-race   # controlled experiment: the unsafe counter's data race (plus clean philosopher modes)
+make tsan-race   # controlled experiment: the data race of sync race --unsafe (plus clean philosopher strategies)
 ```
 
 - All targets build what they need, so they also work right after `make clean` or a fresh clone.
@@ -1338,14 +1389,14 @@ make tsan-race   # controlled experiment: the unsafe counter's data race (plus c
   If any test fails, the command exits with a non-zero status.
 - `make test` runs six suites:
   - `tests/run-sched-tests.sh` (Module A, 99 tests);
-  - `tests/run-sync-tests.sh` (Module B, 117 tests, see [Module B1 tests](#module-b1-tests),
+  - `tests/run-sync-tests.sh` (Module B, 141 tests, see [Module B tests: common rules](#module-b-tests-common-rules), [Module B1 tests](#module-b1-tests),
     [Module B2 tests](#module-b2-tests), [Module B3 tests](#module-b3-tests) and
     [Module B4 tests](#module-b4-tests));
   - `tests/run-deadlock-tests.sh` (Module C, 71 tests including the Banker and detection unit
     tests, see [Module C1 tests](#module-c1-tests) and [Module C2 tests](#module-c2-tests));
   - `tests/run-variant-tests.sh` (variant generator, 55 tests including its unit test, see
     [Variant generator tests](#variant-generator-tests));
-  - `tests/test_common.c` (23 checks);
+  - `tests/test_common.c` (24 checks);
   - `tests/test_csem.c` (semaphore unit test, 23 checks).
 - The Module A suite has 99 tests:
   - 42 hand-verified expected outputs
@@ -1355,15 +1406,15 @@ make tsan-race   # controlled experiment: the unsafe counter's data race (plus c
   - 2 output write errors (stdout redirected to `/dev/full`)
   - 4 large generated workloads (2,000 processes) that must succeed
   - the parser test (`tests/test_parser.c`, expected output `tests/expected/parser-sched-io.txt`)
-- The common-helper unit test (`tests/test_common.c`, 23 checks) covers integer parsing, the
-  monotonic clock and sleep, and the seeded PRNG (same seed and stream give the same sequence,
+- The common-helper unit test (`tests/test_common.c`, 24 checks) covers integer parsing, the
+  monotonic clock, millisecond and microsecond sleeps, and the seeded PRNG (same seed and stream give the same sequence,
   values stay in range). It also runs 62 worker threads (the most allowed next to main and a
   watchdog) updating a mutex-protected counter.
 - Every command must also finish within 30 seconds, or the test fails.
 - `make asan` runs the same tests except the `ulimit -v` ones: AddressSanitizer reserves a huge amount
-  of virtual memory and cannot start under `ulimit -v`. It also skips the B1/B2 time-limit tests,
-  which need the separate 200 ms build. So `make asan` reports 98 (Module A), 107 (Module B),
-  69 (Module C), 55 (variant generator), 23 and 23 tests.
+  of virtual memory and cannot start under `ulimit -v`. It also skips the Module B time-limit
+  tests, which need the separate 200 ms build. So `make asan` reports 98 (Module A), 129
+  (Module B), 69 (Module C), 55 (variant generator), 24 and 23 tests.
 - `make tsan` covers the threaded code only. Module C and the variant generator create no
   threads, so they are checked by `make test` and `make asan`.
 - `make asan` builds separate binaries under `build/` (`build/minios-asan`, `build/test_parser-asan`).
@@ -1371,12 +1422,11 @@ make tsan-race   # controlled experiment: the unsafe counter's data race (plus c
   Any sanitizer report (memory error, leak or undefined behavior) makes the affected test fail.
 - `make asan` also runs the unit tests (`build/test_common-asan`, `build/test_csem-asan`).
 - `make tsan` runs, against `build/minios-tsan`:
-  - the threaded common-helper test (23 checks);
+  - the threaded common-helper test (24 checks);
   - the semaphore unit test (23 checks);
-  - the Module B suite in safe-only mode (102 tests): every safe counter case, every
-    producer–consumer case, every ordered and waiter philosophers case, every barber case and
-    every error case, but
-    no unsafe counter run and no naive (deadlocking) philosophers run. Every TSan check is on,
+  - the Module B suite in safe-only mode (124 tests): every mutex `race` case, every `pc` case,
+    every ordered and waiter `philo` case, every `barber` case and every error case, but no
+    `race --unsafe` run and no naive (deadlocking) `philo` run. Every TSan check is on,
     including the lock-order (potential deadlock) detector, and nothing is suppressed.
   Any TSan report makes a test fail. See [ThreadSanitizer on WSL2](#threadsanitizer-on-wsl2).
 - Temporary files go into a private `mktemp -d` directory that is removed when the run ends.
@@ -1391,68 +1441,82 @@ bash tests/run-sched-tests.sh
 When run this way it skips the parser test. `MINIOS=<binary>` selects another simulator binary,
 and `TEST_PARSER=<binary>` enables the parser test.
 
+### Module B tests: common rules
+
+`tests/run-sync-tests.sh` (`bash tests/run-sync-tests.sh` after `make`) tests the official command
+line of §5. Thread interleavings vary, so the tests check exact values only where they are
+guaranteed (parameters, expected totals, the mutex total, everything the seed fixes). Every event
+log is replayed by an independent awk checker that does not trust the program's own summary.
+
+- **Positive tests** use the official syntax, also with the options in a different order and
+  without `--seed` (default seed 1).
+- **Negative tests (82):** for every command, every option with values out of range, negative,
+  non-numeric or fractional; each required option missing; a missing value; an unknown option or
+  extra argument; the removed provisional commands (`sync counter`, `sync prodcons`,
+  `sync philosophers`) and options (`--mode`, `barber -s/-w`); `sync rw` and `sync smokers` (with and
+  without arguments) printing `not implemented`; and `sync`/`sync bogus`. Each must exit 1 with empty
+  stdout and exactly one stderr line, compared in full.
+- **Usage lines:** `./minios` alone prints one line that lists both `sched` and
+  `sync race|pc|philo|barber`; `./minios sync bogus` prints one line with the four official
+  command lines.
+- **Seed reproducibility** (pc, philo, barber): the same seed twice gives identical seeded values,
+  and another seed gives different ones. Only seeded values are compared, never the event order,
+  because the thread interleaving is not deterministic.
+- **Thread creation failure** under `ulimit -v 30000` (normal build only; only a few thread stacks
+  fit): `race`, `pc`, `philo` (all three strategies) and `barber` must end within 5 s with one error
+  line, every thread that did start released and joined.
+- **Time limit** with `build/minios-timelimit` (budget 200 ms, `make test` only): `race`, `pc`,
+  `philo` (all three strategies) and `barber` must stop and report `<command>: time limit exceeded
+  (200 ms)` within 5 s.
+- **Timing-dependent conditions** are only required where they hold for every interleaving (see
+  B4 below). The suite was run 5 times in the normal build, 3 times under ASan and 3 times under
+  TSan in a row without a single failure.
+
 ### Module B1 tests
 
-`tests/run-sync-tests.sh` (`bash tests/run-sync-tests.sh` after `make`). Thread interleavings vary,
-so the tests check exact values only where they are guaranteed.
-
-- **Safe mode, different thread counts:** 1, 2, 4, 8, 16, 32 and 62 threads, plus the defaults
-  (4 × 1,000,000). Each run must exit 0 with empty stderr and an 8-line report. The parameters and the
-  expected count must be exact, actual must equal expected, lost updates must be 0, the result must
-  be `CORRECT`, and the elapsed time must be well-formed.
-- **Unsafe mode (normal and ASan builds only):** 4 × 100,000 and 62 × 2,000. The report must be
-  well-formed, with 0 ≤ actual ≤ expected, lost updates = expected − actual, and a result line
-  matching the count. Lost updates are **not** required (see
-  [Lost updates](#lost-updates-and-how-the-mutex-prevents-them)).
-- **Invalid invocations (19):** thread count 0, 63, negative, non-numeric or fractional; increment
-  count 0, negative, `1e6` or above `INT_MAX`; a product above the cap; an unknown mode; an unknown
-  subcommand, option or extra argument; a missing option value. Each must exit 1 with empty stdout and
-  exactly one stderr line, compared in full.
-- **Top-level usage:** `./minios` alone prints one line that lists both `sched` and `sync`.
-  `./minios sync bogus` prints one line that lists both `sync counter` and `sync prodcons`.
-- **Thread creation failure:** under `ulimit -v 30000` only a few thread stacks fit.
-  The run must fail cleanly with `counter: could not create thread: ...` (normal build only).
-- **Time limit:** `build/minios-timelimit` (budget 200 ms) running 100 million increments must stop
-  and report `counter: time limit exceeded (200 ms)` within 5 s (`make test` only).
-
-Checking that the tests catch a real bug: with the mutex calls removed from the safe mode, 7 of the
-8 safe tests failed in the normal build (lost updates), and 6 of the 7 safe tests failed under TSan
-(data race reported).
-The one-thread case cannot lose updates, so it passes either way.
+- **Mutex mode, different thread counts:** 1, 2, 4, 8, 16, 32 and 62 threads, `-n 1 -t 1` (options
+  reversed, singular wording) and 4 × 1,000,000 (not under TSan). Each run must exit 0 with empty
+  stderr and a 6-line report. The header and the expected total must be exact, actual must equal
+  expected, lost increments must be 0, the result must be `CORRECT`, and the elapsed time must be
+  well-formed.
+- **`--unsafe` (normal and ASan builds only):** 4 × 100,000 and 62 × 2,000, with `--unsafe` at the end
+  and at the front. The report must be well-formed, with 0 ≤ actual ≤ expected, lost increments =
+  expected − actual, and a result line matching the count. Lost increments are **not** required (see
+  [Lost increments](#lost-increments-at-the-load-add-store-level)).
+- **`make tsan-race`** (`tests/tsan-race-experiment.sh`): the mutex mode must have no TSan report,
+  and `--unsafe` must be reported as a data race in `counter_worker` (`src/sync/counter.c`).
+- **Invalid invocations (21)**, thread creation failure and the time limit, as above.
 
 ### Module B2 tests
 
-The order of events changes from run to run, so no test requires a fixed event order. Instead, every
-successful run's output is replayed by an independent checker, `tests/check-prodcons-log.awk`, which
-does not trust the program's own summary. It checks:
-- **Exactly once, by item ID:** the `PUT` lines (producer log) contain every ID 1..n exactly once,
-  and so do the `TAKE` lines (consumer log). The two logs therefore hold the same IDs, with no loss
+Every successful run's output is replayed by `tests/check-prodcons-log.awk`, which checks:
+- **Format:** every operation is one line `[t] P<i> put item <id> (count=<n>/<B>)` or
+  `[t] C<i> got item <id> (count=<n>/<B>)`, with non-decreasing timestamps.
+- **Exactly once, by item ID:** the `put` lines (producer log) contain every ID 1..N exactly once,
+  and so do the `got` lines (consumer log). The two logs therefore hold the same IDs, with no loss
   and no duplicate.
-- **FIFO:** replaying the log through a queue, every `TAKE` removes the oldest item.
-- **Circular buffer:** `PUT` uses the tail slot and `TAKE` the head slot (mod buffer size).
+- **FIFO:** replaying the log through a queue, every take removes the oldest item.
 - **Bounds:** each count is the previous count ±1 and always within 0..buffer size.
 - **Work split:** each producer put exactly its own ID range and share, and each consumer took
   exactly its share.
-- **Summary:** the produced/consumed counts, both checksums (= n(n+1)/2), the per-thread lines, the
-  max fill, the invariant count and `Result: VERIFIED` all match the log.
+- **Summary:** the produced/consumed counts, both checksums (= N(N+1)/2), the per-thread lines, the
+  seeded-sleep line (one total per thread, at most 200 µs per operation), the max fill, the
+  invariant count and `Result: VERIFIED` all match the log.
 
 Cases:
-- **Instructor's required test:** `-b 1 -p 2 -c 2 -n 100`, run three times. In addition to the checks
-  above, the buffer must be full after every `PUT` and empty after every `TAKE` (100 each).
-- One producer and one consumer (`-b 4 -n 50`), and the smallest run (`-p 1 -c 1 -b 1 -n 1`).
+- **Instructor's required test:** `-p 2 -c 2 -b 1 -n 100`, with seeds 1, 2 and 3. In addition to the
+  checks above, the buffer must be full after every put and empty after every take (100 each).
+- One producer and one consumer (`-b 4 -n 50`), and the smallest run (`-p 1 -c 1 -b 1 -n 1`,
+  seed 0).
 - Different counts with uneven splits: 3 producers / 2 consumers / 31 items, 2/5/17, 4/1/40.
 - More threads than items (`-p 5 -c 5 -n 3`): some threads have nothing to do.
 - A buffer larger than the item count (`-b 64 -n 10`): it must never be full.
 - The thread limit: 31 producers + 31 consumers (62 workers).
-- The defaults.
-- **Invalid invocations (16):** counts of 0, negative, too large or non-numeric; buffer and item
-  limits; producers + consumers above 62; a missing value; an unknown option or extra argument.
-- **Thread creation failure** under `ulimit -v 30000` (normal build only): threads that already
-  started and are blocked waiting for partners must be released. The run must end within 5 s with
-  `prodcons: could not create thread: ...`.
-- **Time limit** (`build/minios-timelimit`, 200 ms): 62 threads moving 100,000 items through one
-  slot (about 3 s normally) must stop, including threads blocked in a semaphore wait, with
-  `prodcons: time limit exceeded (200 ms)` within 5 s.
+- Options in another order without `--seed`.
+- **Seed reproducibility:** seed 42 twice gives the same `Seeded sleeps` line, seed 43 another one.
+- **Invalid invocations (23)**, thread creation failure (threads blocked waiting for partners that
+  were never created must be released) and the time limit (2 producers and 2 consumers moving
+  10,000 items through one slot, threads blocked in a semaphore wait included), as above.
 
 The semaphore has its own unit test, `tests/test_csem.c` (23 checks). It covers invalid
 initialization and use after destroy, counting and blocking, timeouts, overflow, `close` releasing
@@ -1460,127 +1524,124 @@ blocked waiters, `destroy` refusing while waiters are blocked (`EBUSY`), eight w
 eight posts, and a 20,000-round ping-pong between two threads (no lost wakeup). Every blocking step
 has a deadline, so a broken semaphore fails a check instead of hanging the test.
 
-Checking that the tests catch real bugs:
-
-| Injected bug | Detected by |
-|--------------|-------------|
-| No buffer mutex, `-b 8 -p 4 -c 4` | TSan data race in `producer`; in the normal build the program's assertions stopped 5 of 5 runs (`count != puts - takes` or `FIFO order violated`); 8 suite tests failed under TSan |
-| `csem_post` never signals (lost wakeup) | The run ends with `prodcons: time limit exceeded` instead of hanging |
-| Log with one item taken twice | Checker: `item 1 taken twice` |
-| Log with one PUT/TAKE pair removed | Checker: `log has 19 PUT and 19 TAKE lines, expected 20 each` |
-| Log with two TAKEs swapped | Checker: `FIFO: took 2, oldest was 1` |
-
-With a buffer of one slot, removing the mutex causes no race, and TSan correctly reports nothing.
-The two semaphores already let only one thread at a time touch the buffer. The race appears only
-when several slots let several producers in at once.
-
 ### Module B3 tests
 
-As with B2, no fixed event order is required. Every run's output is replayed by an independent
-checker, `tests/check-philosophers-log.awk`, which checks:
-- **Fork ownership:** a fork is taken only when it is free and only if it is the philosopher's left
-  or right fork. In naive and ordered mode the `TAKE` must follow a `WAIT` for that fork; in waiter
-  mode it must follow a `GRANT` that covers it. A fork is released only by its holder. So no fork
+Every run's output is replayed by `tests/check-philosophers-log.awk`, which checks:
+- **Fork ownership:** a fork is taken only right after a `WAIT` for it, only when it is free and only
+  if it is the philosopher's left or right fork. A fork is released only by its holder. So no fork
   is ever held by two philosophers.
-- **Acquisition order per mode:** ordered takes the lower number first; naive and waiter take the
-  left fork first.
+- **Acquisition order per strategy:** ordered asks for the lower number first; naive and waiter ask
+  for the left fork first (so in waiter mode P(*n*−1) asks for fork *n*−1 before fork 0: it is not
+  the ordered strategy).
+- **Seeded think times** lie in 1–3 ms.
 - **Eating:** `EAT` only while holding both forks, with meals numbered 1, 2, … per philosopher.
-- **Central waiter:**
-  - the philosopher `ASK`s for its own two forks **while holding no fork** (no hold-and-wait);
-  - a `GRANT` reserves both forks together, and only when neither is reserved;
-  - forks are never `WAIT`ed for in waiter mode;
-  - a `RETURN` comes only after both forks were released;
-  - at most ⌊*n*/2⌋ grants exist at once, and all are returned at the end.
+- **Waiter seats:** a philosopher `ASK`s for a seat while holding no fork and no seat; `SEATED` only
+  after `ASK`, with the printed count equal to the replayed number of seated philosophers and never
+  above *n* − 1; `WAIT`/`TAKE` only while seated; `LEAVE` only after both forks were released; all
+  seats empty at the end.
 - **Successful runs:** every philosopher ate *m* meals and logged `DONE`, and all forks are free
-  at the end. The table, the total, the "most eating at once" count and the grant count match the
-  replay.
-- **Deadlocked runs:** for every philosopher, the watchdog report lists exactly the forks it holds
-  and the fork it waits for in the replayed log. The reported circular wait must follow real
-  "waits for a fork held by" edges and close.
+  at the end. The table, the total, the "most eating at once" count and the "most seated at once"
+  count match the replay.
+- **Deadlocked runs:** the report contains `DEADLOCK suspected`; for every philosopher it lists
+  exactly the forks it holds and the fork it waits for in the replayed log; the reported circular
+  wait must follow real "waits for a fork held by" edges and close.
 
 Cases:
 - **Naive** (`-n 5` and `-n 2`, normal and ASan builds):
   - the run ends after the 2 s watchdog (2–6 s wall time) with exit status 2 and exactly
-    `philosophers: deadlock detected by the watchdog` on stderr;
-  - every philosopher holds its left fork and waits for its right one;
-  - the cycle has length *n*.
-- **Ordered:** 5 × 3, 2 × 1, 7 × 10 and 62 × 5 (62 philosophers + watchdog + main = 64 threads),
-  plus the defaults.
-- **Waiter:** 5 × 3; 2 × 5 (both philosophers need both forks, so they eat strictly in turn);
-  9 × 4; and 62 × 5 (up to 31 grants at once).
-- **Invalid invocations (12):** philosopher count 1, 63 or non-numeric; meal count 0, 101 or
-  negative; an unknown mode; a missing value; an unknown option or extra argument.
-- **Thread creation failure** under `ulimit -v 30000`, in ordered and naive mode. In naive mode the
-  philosophers already holding their left fork at the rendezvous must be released. Either way: one
-  error line within 5 s, no deadlock.
-- **Time limit** (`build/minios-timelimit`, 200 ms):
-  - ordered 62 × 100 (about 0.6 s normally): the philosophers stop and are joined;
-  - naive: the deadline comes before the 2 s watchdog while the threads are blocked, and the
-    process still ends with `philosophers: time limit exceeded (200 ms)` and exit status 1.
-
-Checking that the tests catch real bugs:
-
-| Injected bug | Detected by |
-|--------------|-------------|
-| Ordered mode takes the left fork first (no ordering) | Checker: `P4 took fork 4 first, expected 0 (ordered)` |
-| A fork is "taken" without locking its mutex | Program invariant, 3 of 3 runs: `a fork is held by two philosophers` |
-| Waiter checks only the left fork before granting | Program invariants, 3 of 3 runs: `a granted fork was busy` or `more grants than fork pairs` |
-| Log with a `GRANT` the philosopher never asked for, overlapping a neighbour's grant | Checker: `P1 granted forks without asking` |
-| Watchdog report line altered (`waits for no fork`) | Checker: report differs from the replayed holds/waits |
-| Reported cycle altered (`P0 -> P2 -> P0`) | Checker: `P0 does not wait for a fork held by P2` |
+    `philo: deadlock suspected by the watchdog` on stderr;
+  - `DEADLOCK suspected` is printed, every philosopher holds its left fork and waits for its right
+    one, and the cycle has length *n*.
+- **Ordered:** 5 × 3, 2 × 1, 7 × 10 and 62 × 5 (62 philosophers + watchdog + main = 64 threads).
+- **Waiter:** 5 × 3 (4 seats; P4 takes fork 4, then fork 0); 2 × 5 (one seat: the two philosophers eat
+  strictly in turn, so at most 1 is ever seated); 9 × 4; 62 × 5 (61 seats); and 4 × 2 with the
+  options in another order and the default seed.
+- **Seed reproducibility:** seed 11 twice gives every philosopher the same think durations, seed 12
+  others.
+- **Invalid invocations (17)**, thread creation failure (naive: the start-up rendezvous is
+  cancelled; waiter: blocked seat and fork waits end) and the time limit (ordered and waiter 62 × 100
+  stop and are joined; naive: the deadline comes before the 2 s watchdog while the threads are
+  blocked, and the process still ends with `philo: time limit exceeded (200 ms)`), as above.
 
 ### Module B4 tests
 
-No test requires a fixed event order. Every run's output is replayed by the independent checker
-`tests/check-barber-log.awk`, which checks:
-- **Customer lifecycle:** every customer follows `ARRIVE → LEAVE` or
+Every run's output is replayed by `tests/check-barber-log.awk`, which checks:
+- **Customer lifecycle:** every customer follows `ARRIVE → LEAVE (turned away)` or
   `ARRIVE → WAIT [→ WAKE] → CALL → START → FINISH → DEPART`, and reaches exactly one final outcome.
-- **Waiting room:** a `LEAVE` happens only when all chairs are taken. The waiting count never
-  exceeds the chairs, and every printed waiting count matches the replayed queue.
+- **Waiting room:** a customer is turned away only when all chairs are taken. The waiting count
+  never exceeds the chairs, and every printed waiting count matches the replayed queue.
 - **FIFO:** the barber calls customers in the order they sat down.
-- **One chair:** `START` only with an empty chair, and `FINISH` by the customer in it. So one
-  customer is served at a time, and nobody twice.
+- **One chair, no haircut without a customer:** `START` only for the customer just called, and
+  `FINISH` by the customer in the chair. So one customer is served at a time, and nobody twice.
 - **Sleeping barber:** `SLEEP` only with an empty room and chair. After a `SLEEP`, the barber calls
   nobody until a customer's `WAKE`. A `WAKE` happens only while he sleeps, right after that
   customer sat down.
 - **Closing:** `CLOSE` is the last event, after every customer's final outcome.
-- **Seeded values** lie in their ranges. Served + left = customers. The summary lines (counts,
-  served/left lists, sleeps, wake-ups, most waiting) match. The last line is `VERIFIED`.
+- **Seeded plan:** each customer's planned arrival is 0–8 ms after the previous customer's
+  (random intervals), and every haircut lasts 3–8 ms.
+- **Totals:** served + turned away = customers, the summary lines (counts, both lists, the sum line,
+  sleeps, wake-ups, most waiting) match, and the last line is `VERIFIED`.
 
 Cases (all of them also run under TSan, since the barber has no unsafe mode):
-- the defaults (10 customers, 3 chairs);
-- **low density** (6 customers over 400 ms, 1–2 ms haircuts): the barber must sleep at least twice
-  and be woken at least once;
-- **a full room** (20 customers arriving at once, 2 chairs, 10–20 ms haircuts): at least one
-  customer must leave, and the room must reach 2 of 2;
-- **a single waiting chair** (`-s 1`);
-- **one customer**;
+- 3 chairs and 10 customers; 5 chairs and 30 customers;
+- **a single waiting chair**: at most 1 customer ever waits;
+- **one customer**: served;
 - **chairs ≥ customers** (15 and 15): nobody may be turned away;
-- 30 customers with 5 chairs;
+- **a crowd**: 1 chair, 62 customers, seed 5: at least one customer must be turned away;
 - **the thread limit**: 62 customers + barber + main = 64;
-- **seeded sleeps**: seed 7 twice gives every customer identical arrival and haircut values, and
-  seed 8 gives different ones;
-- **invalid invocations (15)**: counts of 0, 63 or non-numeric; a seed below 0 or above `INT_MAX`;
-  window and haircut limits; a missing value; an unknown option or extra argument;
-- **thread creation failure** under `ulimit -v 30000` (normal build only): customers already waiting
-  and the barber blocked on `waiting` are released; one error line within 5 s;
-- **time limit** (`build/minios-timelimit`, 200 ms): 62 customers needing 100–200 ms haircuts must
-  stop with `barber: time limit exceeded (200 ms)` within 5 s, every thread joined.
+- options in another order without `--seed`;
+- **seed reproducibility**: seed 7 twice gives every customer identical arrival and haircut values,
+  and seed 8 gives different ones;
+- **invalid invocations (15)**, thread creation failure (customers already waiting and the barber
+  blocked on `waiting` are released) and the time limit, as above.
 
-The low-density and full-room conditions rely on timing margins (arrivals hundreds of milliseconds
-apart, or 20 threads arriving within a haircut of at least 10 ms). They passed in every run so far,
-but they are timing assumptions, not guarantees. The invariant and outcome checks do not depend on
-timing.
+Only conditions that hold for every interleaving are required. Two of them rely on the seeded plan,
+which is fixed:
+- **The crowd** (seed 5): the plan brings all 62 customers within 233 ms, and their haircuts add up
+  to 353 ms, while only one can wait. Scheduling delays can only make the barber slower;
+  customers' arrival times are measured from the start, so they do not drift. 23–24 customers were
+  turned away in each run we inspected (normal build and TSan), so "at least one" has a wide
+  margin.
+- **The time limit** (seed 1): the 62 planned haircuts add up to 328 ms, more than the 200 ms
+  budget, so the budget is always used up while customers are still waiting.
 
-Checking that the tests catch real bugs:
+The other time-limit tests are just as independent of the machine's speed, because sleeps are never
+shorter than requested: in `pc -p 2 -c 2 -b 1 -n 10000 --seed 1` every thread's seeded sleeps alone
+add up to about 0.5 s, and in `philo -n 62 -m 100` every philosopher sleeps at least 200 ms (about
+400 ms on average) for thinking and eating.
+
+### Checking that the Module B tests catch real bugs
+
+Each bug was injected into a temporary copy of the repository, outside it, and the Module B suite
+was run on that copy (normal build; TSan where noted). Log-level bugs were made by editing a correct
+output and running the checker on it.
 
 | Injected bug | Detected by |
 |--------------|-------------|
-| A customer sits down even when the room is full | Program invariant, 3 of 3 runs: `more customers waiting than chairs` |
-| The barber serves the newest waiting customer (LIFO) | Program invariant, 3 of 3 runs: `waiting customers not served in FIFO order` |
-| A `WAKE` line removed from the log | Checker: `barber calls C9 while asleep (no WAKE)` |
-| The last line changed to `FAILED` | Checker: `last line is not VERIFIED` |
+| B1: mutex lock and unlock removed from the mutex mode | 7 of the 9 mutex `race` tests (`race: mutex mode lost increments`); under TSan 6 failing tests, each with a data race report. The two 1-thread cases cannot lose increments and pass either way |
+| B2: buffer mutex removed (producer and consumer) | Under TSan 8 failing tests with a data race report; in the normal build the program's own assertions stop the 62-thread case. With one slot the semaphores alone serialize the buffer, so that case rightly shows no race |
+| B2: `csem_post` never signals (lost wakeup) | Runs end with `pc: time limit exceeded`, `barber: time limit exceeded` or the watchdog instead of hanging; 21 tests had failed when the suite was stopped after 500 s |
+| B3: ordered takes the left fork first (no ordering) | Checker, every ordered case: `P4 asks for fork 4 first, expected 0 (ordered)` |
+| B3: waiter admits N philosophers instead of N−1 | Program invariant in 4 of 5 waiter cases: `more than N-1 philosophers seated` |
+| B3: waiter fork semaphores start at 2 | Program invariant in 4 of 5 waiter cases: `a fork is held by two philosophers` (with one seat, the 2-philosopher case cannot show it) |
+| B3: waiter skips the seat semaphore | Checker, every waiter case: `P1 waits for a fork without a seat` |
+| B4: a customer sits down in a full room | Program invariant in 5 barber cases (those where a customer arrives at a full room): `more customers waiting than chairs` |
+| B4: the barber serves the newest waiting customer (LIFO) | Program invariant in 6 barber cases (those where several customers wait): `waiting customers not served in FIFO order` |
+| Log: one `got` line duplicated | Checker: `item 1 taken twice` |
+| Log: item 20's put and got lines removed | Checker: `log has 19 put and 19 got lines, expected 20 each` |
+| Log: two `got` lines swapped | Checker: `count after put at event 3` |
+| Log: the first `SEATED` line removed (events renumbered) | Checker: `P1 waits for a fork without a seat` |
+| Log: a seat count altered | Checker: `P1 seated=9, replay 1` |
+| Log: `DEADLOCK suspected` removed | Checker: `no 'DEADLOCK suspected' line` |
+| Log: watchdog report line altered (`waits for no fork`) | Checker: the report differs from the replayed holds and waits |
+| Log: reported cycle altered (`P0 -> P2 -> P0`) | Checker: `P0 does not wait for a fork held by P2` |
+| Log: a `WAKE` line removed (events renumbered) | Checker: `barber calls C0 while asleep (no WAKE)` |
+| Log: the last line changed to `FAILED` | Checker: `last line is not VERIFIED` |
+| Log: the served + turned away line altered | Checker: `sum line: ...` |
 
+Running these injections also exposed a flaw in the test script itself: after a failure, the
+excerpt of the output could end in the middle of a line, so the next `FAIL` line did not start a
+line of its own. `report()` now finishes the line.
 ### Module C1 tests
 
 `tests/run-deadlock-tests.sh` (`bash tests/run-deadlock-tests.sh` after `make`). The Banker's
@@ -1915,14 +1976,14 @@ cannot handle the kernel's high-entropy address-space layout randomization (ASLR
 - `TSAN_OPTIONS=halt_on_error=1:exitcode=66` makes the first report end the run with status 66.
   The test scripts also fail on any `ThreadSanitizer` line in stderr.
 
-`make tsan` covers only the synchronized modes. The deliberate race of the unsafe counter mode is
+`make tsan` covers only the synchronized modes. The deliberate race of `sync race --unsafe` is
 checked separately by `make tsan-race` (`tests/tsan-race-experiment.sh`), next to the
-deadlock-free philosopher modes for contrast:
-1. **Control:** counter safe mode under TSan must give no report and `Result: CORRECT`.
-2. **Experiment:** counter unsafe mode under TSan must be reported as
+deadlock-free philosopher strategies for contrast:
+1. **Control:** `sync race -t 4 -n 2000` (mutex) under TSan must give no report and `Result: CORRECT`.
+2. **Experiment:** `sync race -t 4 -n 2000 --unsafe` under TSan must be reported as
    `WARNING: ThreadSanitizer: data race` in `counter_worker` (`src/sync/counter.c`), with exit status 66.
 3. **Ordered philosophers**, every check on: no TSan report at all.
-4. **Waiter philosophers**, every check on: no TSan report at all.
+4. **Waiter philosophers** (N−1 seats, semaphore forks), every check on: no TSan report at all.
 
 Each experiment fails if TSan does not report what is expected or reports anything else. A full report is recorded in
 `docs/evidence/b1-tsan-race.txt`. It shows the read at `counter.c:127` and the write at
@@ -2190,11 +2251,10 @@ The course guide does not fix these points. Each one is documented in the sectio
 - Milestone 2 (Modules B and C, personal variant generator): **in progress**.
   - Stage 1 (architecture and infrastructure) is done: command dispatch, common helpers,
     Makefile module layout, `make tsan`. See `docs/M2_PLAN.md`.
-  - B1 (shared counter, safe and unsafe modes) is done, with a provisional command syntax.
-  - B2 (custom semaphore `csem_t`, producer–consumer) is done, with a provisional command syntax.
-  - B3 (dining philosophers: naive with watchdog, ordered, waiter) is done, with a provisional
-    command syntax.
-  - B4 (sleeping barber, personal variant) is done, with a provisional command syntax.
+  - Module B is done and follows the specification (§3, §5, §8.4):
+    B1 `sync race` (mutex and `--unsafe`), B2 `sync pc` (custom semaphore `csem_t`, bounded
+    buffer), B3 `sync philo` (naive with watchdog, ordered, N−1 waiter), B4 `sync barber`
+    (Sleeping Barber, our personal variant); `sync rw` and `sync smokers` print "not implemented".
   - C1 (Banker's algorithm) is done, with a provisional input and output format.
   - C2 (deadlock detection and recovery) is done, with a provisional input and output format.
   - The variant generator (§8) is done and reproduces the specification's check case byte for

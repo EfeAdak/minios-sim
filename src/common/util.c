@@ -59,12 +59,8 @@ int util_rand_range(unsigned long long *state, int lo, int hi) {
     return lo + (int)(util_rand_next(state) % span);
 }
 
-int util_sleep_ms(long ms) {
-    if (ms <= 0)
-        return 0;
-
-    struct timespec left = { ms / 1000, (ms % 1000) * 1000000L };
-
+// Sleeps for `left`, resuming after signal interruptions.
+static int sleep_for(struct timespec left) {
     // On EINTR nanosleep stores the remaining time in `left`.
     while (nanosleep(&left, &left) != 0) {
         if (errno != EINTR)
@@ -72,4 +68,18 @@ int util_sleep_ms(long ms) {
     }
 
     return 0;
+}
+
+int util_sleep_ms(long ms) {
+    if (ms <= 0)
+        return 0;
+
+    return sleep_for((struct timespec){ ms / 1000, (ms % 1000) * 1000000L });
+}
+
+int util_sleep_us(long us) {
+    if (us <= 0)
+        return 0;
+
+    return sleep_for((struct timespec){ us / 1000000, (us % 1000000) * 1000L });
 }
