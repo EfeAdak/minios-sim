@@ -1,3 +1,8 @@
+// The one simulation loop of Module A (§4 A2-A5). The algorithm is a
+// pluggable SchedPolicyOps object (policies.c): this file never tests
+// which algorithm it runs. Tick order (§4 A4): arrivals and I/O
+// completions enter READY in pid order; the running process's burst end,
+// policy hook (aging), preemption and quantum expiry; dispatch.
 
 #include "sched.h"
 #include "trace.h"
@@ -5,17 +10,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-static const char *policy_name(SchedulingPolicy policy) {
-    switch (policy) {
-        case POLICY_FCFS:     return "FCFS";
-        case POLICY_SJF:      return "SJF";
-        case POLICY_SRTF:     return "SRTF";
-        case POLICY_PRIORITY: return "PRIORITY";
-        case POLICY_RR:       return "RR";
-        default:              return "UNKNOWN";
-    }
-}
 
 static void enter_ready(
     Process *p,
@@ -27,8 +21,9 @@ static void enter_ready(
     p->ready_order = (*sequence)++;
 }
 
-// `by_pid` lists every process in PID (strcmp) order, so a single pass
-// admits all arrivals and I/O completions of this tick in PID order.
+// `by_pid` lists every process in PID order (sched_pid_compare: P2 before
+// P10), so a single pass admits all arrivals and I/O completions of this
+// tick in increasing pid order (§4 A4, rule 1).
 static void admit_ready(
     Process *const *by_pid,
     size_t count,
@@ -65,21 +60,7 @@ static int compare_pid(const void *a, const void *b) {
     const Process *pa = *(const Process *const *)a;
     const Process *pb = *(const Process *const *)b;
 
-    return strcmp(pa->pid, pb->pid);
-}
-
-static int select_process(
-    const Process *processes,
-    size_t count,
-    SchedulingPolicy policy
-) {
-    if (policy == POLICY_SJF || policy == POLICY_SRTF)
-        return sched_select_sjf(processes, count);
-
-    if (policy == POLICY_PRIORITY)
-        return sched_select_priority(processes, count);
-
-    return sched_select_fcfs(processes, count);
+    return sched_pid_compare(pa->pid, pb->pid);
 }
 
 // Number of ticks (>= 1) that can be simulated at once from `time`:
@@ -89,7 +70,8 @@ static int select_process(
 static long long ticks_to_next_event(
     const Process *processes,
     size_t count,
-    SchedulingPolicy policy,
+    const SchedPolicyOps *ops,
+    int aging,
     int running,
     int cs_left,
     long long quantum_left,
@@ -115,18 +97,18 @@ static long long ticks_to_next_event(
         if (r->remaining < ticks)
             ticks = r->remaining;
 
-        if (policy == POLICY_RR && quantum_left < ticks)
+        if (ops->time_sliced && quantum_left < ticks)
             ticks = quantum_left;
 
         // Aging only changes READY priorities, which matter when
         // they overtake the running process.
-        if (policy == POLICY_PRIORITY) {
+        if (ops->ticks_to_preempt != NULL) {
             for (size_t i = 0; i < count; ++i) {
                 if (processes[i].state != STATE_READY)
                     continue;
 
-                long long t = sched_aging_ticks_to_preempt(
-                    &processes[i], r, time);
+                long long t = ops->ticks_to_preempt(
+                    &processes[i], r, time, aging);
 
                 if (t < ticks)
                     ticks = t;
@@ -177,17 +159,16 @@ static int segment_add(
     return 0;
 }
 
+// One cell of the Gantt chart in the format of §4 A5, "| P1 0-2 "; the
+// closing "|" follows the last cell. A context switch (-c) is shown as CS.
 static void print_segment(
     const Process *processes,
     const Segment *s
 ) {
-    if (s->who == SEGMENT_CS)
-        printf(" [%lld-%lld:CS]", s->start, s->end);
-    else if (s->who == -1)
-        printf(" [%lld-%lld:IDLE]", s->start, s->end);
-    else
-        printf(" [%lld-%lld:%s]",
-               s->start, s->end, processes[s->who].pid);
+    const char *who = s->who == SEGMENT_CS ? "CS"
+                    : s->who == -1 ? "IDLE" : processes[s->who].pid;
+
+    printf("| %s %lld-%lld ", who, s->start, s->end);
 }
 
 int sched_run(
@@ -196,12 +177,15 @@ int sched_run(
     SchedulingPolicy policy,
     int quantum,
     int cs_cost,
+    int aging,
     int trace,
     SchedOutput output,
     SchedMetrics *metrics
 ) {
-    if (processes == NULL || count == 0 ||
-        quantum <= 0 || cs_cost < 0)
+    const SchedPolicyOps *ops = sched_policy_ops(policy);
+
+    if (processes == NULL || count == 0 || ops == NULL ||
+        quantum <= 0 || cs_cost < 0 || aging < 0)
         return -1;
 
     // CSV mode prints nothing but the CSV table;
@@ -221,7 +205,7 @@ int sched_run(
     Process **by_pid = malloc(count * sizeof *by_pid);
 
     if (by_pid == NULL) {
-        fprintf(stderr, "%s: out of memory\n", policy_name(policy));
+        fprintf(stderr, "%s: out of memory\n", ops->name);
         return -1;
     }
 
@@ -296,35 +280,22 @@ int sched_run(
                 break;
         }
 
-        // 2. Priority aging
-        if (policy == POLICY_PRIORITY) {
-            sched_apply_aging(processes, count, time);
-        }
+        // 2. Policy hook at the tick boundary (prio: aging)
+        if (ops->on_tick != NULL)
+            ops->on_tick(processes, count, time, aging);
 
-        // 3. SRTF and Priority preemption
+        // 3. Preemption (SRTF, prio)
         //    (a context switch in progress is not interrupted;
         //    only a strictly better process preempts, so an
         //    equal remaining time or priority never does)
-        if ((policy == POLICY_SRTF ||
-             policy == POLICY_PRIORITY) &&
+        if (ops->preempts != NULL &&
             running != -1 && cs_left == 0) {
 
-            int candidate =
-                select_process(processes, count, policy);
+            int candidate = ops->pick_next(processes, count);
 
-            int should_preempt = 0;
-
-            if (candidate != -1) {
-                if (policy == POLICY_SRTF) {
-                    should_preempt =
-                        processes[candidate].remaining <
-                        processes[running].remaining;
-                } else {
-                    should_preempt =
-                        processes[candidate].current_priority <
-                        processes[running].current_priority;
-                }
-            }
+            int should_preempt = candidate != -1 &&
+                ops->preempts(&processes[candidate],
+                              &processes[running]);
 
             if (should_preempt) {
                 // A process that has only been switched in
@@ -345,8 +316,8 @@ int sched_run(
             }
         }
 
-        // 4. Round Robin quantum expiration
-        if (policy == POLICY_RR &&
+        // 4. Quantum expiration (RR)
+        if (ops->time_sliced &&
             running != -1 &&
             quantum_used >= quantum) {
 
@@ -363,8 +334,7 @@ int sched_run(
         int cs_started = 0;
 
         if (running == -1) {
-            running =
-                select_process(processes, count, policy);
+            running = ops->pick_next(processes, count);
 
             if (running != -1) {
                 // Switching to a different process than
@@ -427,7 +397,7 @@ int sched_run(
         // Every tick until the next event behaves the same,
         // so steps 7 and 8 cover all of them at once.
         long long ticks = ticks_to_next_event(
-            processes, count, policy, running, cs_left,
+            processes, count, ops, aging, running, cs_left,
             quantum - quantum_used, time);
 
         if (ticks > LLONG_MAX - time) {
@@ -483,29 +453,33 @@ int sched_run(
         goto done;
     }
 
-    printf("Gantt (%s):\n", policy_name(policy));
+    printf("Gantt (%s):\n", ops->name);
 
     for (size_t i = 0; i < gantt.count; ++i)
         print_segment(processes, &gantt.items[i]);
 
-    printf("\n\n%-8s %7s %8s %11s %11s\n",
-           "PID", "Waiting", "Response",
-           "Turnaround", "Completion");
+    // Per-process table (§4 A5), in input order, with the columns of the
+    // CSV format: turnaround = completion - arrival, waiting = total time
+    // in READY, response = first dispatch - arrival.
+    printf("|\n\n%-8s %7s %10s %10s %7s %8s\n",
+           "PID", "Arrival", "Completion", "Turnaround",
+           "Waiting", "Response");
 
     for (size_t i = 0; i < count; ++i) {
         const Process *p = &processes[i];
 
-        printf("%-8s %7lld %8lld %11lld %11lld\n",
+        printf("%-8s %7d %10lld %10lld %7lld %8lld\n",
                p->pid,
-               p->waiting_time,
-               p->first_dispatch - p->arrival,
+               p->arrival,
+               p->completion,
                p->completion - p->arrival,
-               p->completion);
+               p->waiting_time,
+               p->first_dispatch - p->arrival);
     }
 
+    printf("Average turnaround time: %.2f\n", m.avg_turnaround);
     printf("Average waiting time: %.2f\n", m.avg_waiting);
     printf("Average response time: %.2f\n", m.avg_response);
-    printf("Average turnaround time: %.2f\n", m.avg_turnaround);
 
     printf("CPU utilization: %.2f%%\n", m.cpu_utilization);
 
@@ -515,13 +489,13 @@ int sched_run(
     printf("Context switches: %lld (cost %d, overhead %lld ticks)\n",
            m.context_switches, cs_cost, m.cs_overhead);
 
-    trace_print(log, policy_name(policy));
+    trace_print(log, ops->name);
     status = 0;
 
 done:
     // One line on stderr; nothing has been written to stdout.
     if (error != NULL)
-        fprintf(stderr, "%s: %s\n", policy_name(policy), error);
+        fprintf(stderr, "%s: %s\n", ops->name, error);
 
     free(by_pid);
     free(gantt.items);

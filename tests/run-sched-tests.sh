@@ -35,20 +35,20 @@ cases=(
     "sched-sjf-sjf.txt|sched -a sjf tests/sched-sjf.txt"
     "sched-sjf-sjf-c1.txt|sched -a sjf -c 1 tests/sched-sjf.txt"
     "sched-srtf-srtf-c2.txt|sched -a srtf -c 2 tests/sched-srtf.txt"
-    "sched-priority-priority-c1.txt|sched -a priority -c 1 tests/sched-priority.txt"
+    "sched-priority-priority-c1.txt|sched -a prio --aging 5 -c 1 tests/sched-priority.txt"
     "sched-rr-rr-q2-c1.txt|sched -a rr -q 2 -c 1 tests/sched-rr.txt"
     "sched-fcfs-fcfs.txt|sched -a fcfs tests/sched-fcfs.txt"
     "sched-fcfs-sjf.txt|sched -a sjf tests/sched-fcfs.txt"
     "sched-idle-fcfs.txt|sched -a fcfs tests/sched-idle.txt"
-    "sched-idle-priority-c2.txt|sched -a priority -c 2 tests/sched-idle.txt"
+    "sched-idle-priority-c2.txt|sched -a prio --aging 5 -c 2 tests/sched-idle.txt"
     # tie rules and aging
     "sched-srtf-tie-srtf-trace.txt|sched -a srtf --trace tests/sched-srtf-tie.txt"
-    "sched-aging-tie-priority-trace.txt|sched -a priority --trace tests/sched-aging-tie.txt"
-    "sched-aging-io-priority-trace.txt|sched -a priority --trace tests/sched-aging-io.txt"
+    "sched-aging-tie-priority-trace.txt|sched -a prio --aging 5 --trace tests/sched-aging-tie.txt"
+    "sched-aging-io-priority-trace.txt|sched -a prio --aging 5 --trace tests/sched-aging-io.txt"
     # transition trace
     "sched-io-fcfs-trace.txt|sched -a fcfs --trace tests/sched-io.txt"
     "sched-srtf-srtf-trace.txt|sched -a srtf --trace tests/sched-srtf.txt"
-    "sched-aging-priority-trace.txt|sched -a priority --trace tests/sched-aging.txt"
+    "sched-aging-priority-trace.txt|sched -a prio --aging 5 --trace tests/sched-aging.txt"
     "sched-rr-boundary-rr-trace.txt|sched -a rr --trace tests/sched-rr-boundary.txt"
     "sched-tie-fcfs-trace.txt|sched -a fcfs --trace tests/sched-tie.txt"
     "sched-srtf-srtf-c2-trace.txt|sched -a srtf -c 2 --trace tests/sched-srtf.txt"
@@ -64,8 +64,8 @@ cases=(
     "sched-sjf-sjf-c1.csv|sched -a sjf -c 1 --csv tests/sched-sjf.txt"
     "sched-srtf-srtf.csv|sched -a srtf --csv tests/sched-srtf.txt"
     "sched-srtf-srtf-c2.csv|sched -a srtf -c 2 --csv tests/sched-srtf.txt"
-    "sched-aging-priority.csv|sched -a priority --csv tests/sched-aging.txt"
-    "sched-priority-priority-c1.csv|sched -a priority -c 1 --csv tests/sched-priority.txt"
+    "sched-aging-priority.csv|sched -a prio --aging 5 --csv tests/sched-aging.txt"
+    "sched-priority-priority-c1.csv|sched -a prio --aging 5 -c 1 --csv tests/sched-priority.txt"
     "sched-rr-rr-q2-c1.csv|sched -a rr -q 2 -c 1 --csv tests/sched-rr.txt"
     "sched-csv-escape-fcfs.csv|sched -a fcfs --csv tests/sched-csv-escape.txt"
     "sched-long-line-fcfs.csv|sched -a fcfs --csv tests/sched-long-line.txt"
@@ -77,6 +77,36 @@ cases=(
     "sched-intmax-fcfs-cmax.txt|sched -a fcfs -c 2147483647 tests/sched-intmax.txt"
     "sched-intmax-fcfs-cmax.csv|sched -a fcfs -c 2147483647 --csv tests/sched-intmax.txt"
     "sched-intmax-compare.txt|sched --compare -q 2147483647 tests/sched-intmax-compare.txt"
+    # §4 A5 official worked example: RR, quantum 2
+    "sched-spec-rr-rr-q2.txt|sched -a rr -q 2 tests/sched-spec-rr.txt"
+    "sched-spec-rr-rr-q2-trace.txt|sched -a rr -q 2 --trace tests/sched-spec-rr.txt"
+    "sched-spec-rr-rr-q2.csv|sched -a rr -q 2 --csv tests/sched-spec-rr.txt"
+    # prio and --aging N (§4 A3): off unless given; one level per N ticks
+    # in READY; never below 0; an equal priority never preempts
+    "sched-aging-prio.csv|sched -a prio --csv tests/sched-aging.txt"
+    "sched-aging-prio-a1.csv|sched -a prio --aging 1 --csv tests/sched-aging.txt"
+    "sched-aging-prio.csv|sched -a prio --aging 2147483647 --csv tests/sched-aging.txt"
+    "sched-aging-tie-prio.csv|sched -a prio --csv tests/sched-aging-tie.txt"
+    "sched-aging-floor-prio-a1.csv|sched -a prio --aging 1 --csv tests/sched-aging-floor.txt"
+    "sched-aging-floor-prio-a1.txt|sched -a prio --aging 1 tests/sched-aging-floor.txt"
+    "sched-aging-zero-prio-a1.csv|sched -a prio --aging 1 --csv tests/sched-aging-zero.txt"
+    "sched-aging-compare-a1.txt|sched --compare --aging 1 tests/sched-aging.txt"
+    "sched-prio-equal.csv|sched -a prio --csv tests/sched-prio-equal.txt"
+    "sched-prio-equal-pid.csv|sched -a prio --csv tests/sched-prio-equal-pid.txt"
+    # PID order: natural order (P2 before P10) in READY admission,
+    # tie-breaks and CSV rows; a non-numeric PID by its bytes
+    "sched-pid-order-fcfs-trace.txt|sched -a fcfs --trace tests/sched-pid-order.txt"
+    "sched-pid-order.csv|sched -a fcfs --csv tests/sched-pid-order.txt"
+    "sched-pid-order.csv|sched -a sjf --csv tests/sched-pid-order.txt"
+    "sched-pid-order.csv|sched -a srtf --csv tests/sched-pid-order.txt"
+    "sched-pid-order.csv|sched -a prio --csv tests/sched-pid-order.txt"
+    # §3 command line: -q and --aging are accepted with every algorithm
+    # (used by rr, resp. prio only); --csv prints only the CSV rows, also
+    # with --trace; options in any order
+    "sched-io-fcfs.csv|sched -a fcfs -q 2 --csv tests/sched-io.txt"
+    "sched-io-fcfs.csv|sched -a fcfs --aging 3 --csv tests/sched-io.txt"
+    "sched-io-fcfs.csv|sched --trace --csv -a fcfs tests/sched-io.txt"
+    "sched-io-fcfs.csv|sched tests/sched-io.txt --csv -a fcfs"
 )
 
 # Invalid invocations: must exit 1, leave stdout empty and print exactly
@@ -84,14 +114,16 @@ cases=(
 # expected stderr text | minios arguments
 errors=(
     # CLI options
-    "--trace cannot be combined with --csv|sched --csv --trace tests/sched-io.txt"
     "Invalid context-switch cost|sched -a fcfs -c -1 --csv tests/sched-io.txt"
     "Invalid context-switch cost|sched -a fcfs -c abc tests/sched-io.txt"
     "Invalid context-switch cost|sched -a fcfs -c 1.5 tests/sched-io.txt"
     "Invalid context-switch cost|sched -a fcfs -c 2147483648 tests/sched-io.txt"
     "Unknown scheduling policy|sched -a bogus --csv tests/sched-io.txt"
-    "Quantum requires RR policy|sched -a fcfs -q 2 --csv tests/sched-io.txt"
-    "Quantum requires RR policy|sched -q 2 tests/sched-io.txt"
+    "Unknown scheduling policy|sched -a priority tests/sched-io.txt"
+    "Unknown scheduling policy|sched -a PRIO tests/sched-io.txt"
+    "Usage:|sched -q 2 tests/sched-io.txt"
+    "Usage:|sched tests/sched-io.txt"
+    "Usage:|sched --trace tests/sched-io.txt"
     "Invalid quantum|sched -a rr -q 0 tests/sched-io.txt"
     "Invalid quantum|sched -a rr -q -3 tests/sched-io.txt"
     "Invalid quantum|sched -a rr -q x tests/sched-io.txt"
@@ -106,10 +138,29 @@ errors=(
     "Usage:|sched --bogus tests/sched-io.txt"
     "Usage:|sched tests/sched-io.txt tests/sched-rr.txt"
     "--compare cannot be combined with -a|sched --compare -a fcfs tests/sched-io.txt"
-    "--compare cannot be combined with --trace or --csv|sched --compare --trace tests/sched-io.txt"
-    "--compare cannot be combined with --trace or --csv|sched --compare --csv tests/sched-io.txt"
+    "--compare cannot be combined with --trace, --csv or --seed|sched --compare --trace tests/sched-io.txt"
+    "--compare cannot be combined with --trace, --csv or --seed|sched --compare --csv tests/sched-io.txt"
+    "--compare cannot be combined with --trace, --csv or --seed|sched --compare --seed 1 tests/sched-io.txt"
     "Invalid quantum|sched --compare -q 0 tests/sched-io.txt"
     "Invalid context-switch cost|sched --compare -c -1 tests/sched-io.txt"
+    # --aging N (prio): N >= 1
+    "Invalid aging interval|sched -a prio --aging 0 tests/sched-aging.txt"
+    "Invalid aging interval|sched -a prio --aging -1 tests/sched-aging.txt"
+    "Invalid aging interval|sched -a prio --aging x tests/sched-aging.txt"
+    "Invalid aging interval|sched -a prio --aging 2.5 tests/sched-aging.txt"
+    "Invalid aging interval|sched -a prio --aging 2147483648 tests/sched-aging.txt"
+    "Invalid aging interval|sched --compare --aging 0 tests/sched-aging.txt"
+    "Usage:|sched -a prio tests/sched-aging.txt --aging"
+    # the personal-variant command line (§3): hrrn is ours (Final stage),
+    # lottery and mlfq are not; --seed belongs to this command line only
+    "sched -a hrrn: not implemented yet|sched -a hrrn tests/sched-io.txt"
+    "sched -a hrrn: not implemented yet|sched -a hrrn -q 3 --seed 7 --trace --csv tests/sched-io.txt"
+    "sched -a lottery: not implemented (assigned scheduling variant: hrrn)|sched -a lottery --seed 1 tests/sched-io.txt"
+    "sched -a mlfq: not implemented (assigned scheduling variant: hrrn)|sched -a mlfq tests/sched-io.txt"
+    "-c and --aging are not options of -a hrrn|sched -a hrrn -c 1 tests/sched-io.txt"
+    "-c and --aging are not options of -a mlfq|sched -a mlfq --aging 2 tests/sched-io.txt"
+    "--seed is an option of -a hrrn, lottery and mlfq only|sched -a rr --seed 1 tests/sched-io.txt"
+    "Invalid seed|sched -a hrrn --seed -1 tests/sched-io.txt"
     # missing or unreadable input
     "No such file or directory|sched -a fcfs tests/does-not-exist.txt"
     "No such file or directory|sched -a fcfs --csv tests/does-not-exist.txt"
@@ -130,10 +181,14 @@ errors=(
     "Could not read valid processes|sched -a fcfs tests/invalid/empty.txt"
     "Invalid process at line 3|sched -a rr --csv tests/invalid/duplicate-pid.txt"
     "Invalid process at line 2|sched --compare tests/invalid/even-bursts.txt"
+    "Invalid process at line 3|sched -a prio tests/invalid/negative-priority.txt"
     # safety limits: rejected quickly instead of running for hours
     "RR: simulation exceeds the safety limit|sched -a rr -q 1 tests/sched-rr-huge.txt"
     "RR: simulation exceeds the safety limit|sched -a rr -q 1 --csv tests/sched-rr-huge.txt"
-    "PRIORITY: simulation exceeds the safety limit|sched --compare tests/sched-intmax.txt"
+    # two INT_MAX priorities aging every tick preempt each other every
+    # second tick for about 2^31 ticks (the floor 0 is far away)
+    "PRIO: simulation exceeds the safety limit|sched -a prio --aging 1 tests/sched-aging-limit.txt"
+    "PRIO: simulation exceeds the safety limit|sched --compare --aging 1 tests/sched-aging-limit.txt"
 )
 
 pass=0
@@ -201,19 +256,19 @@ done
 # Generated inputs (too large to keep in the repository).
 awk 'BEGIN { for (i = 0; i < 15000; ++i) print "P" i " 0 1 1" }' \
     > "$tmpdir/procs.txt"
-run "$MINIOS" sched "$tmpdir/procs.txt"
+run "$MINIOS" sched -a fcfs "$tmpdir/procs.txt"
 check_error "Too many processes at line 15000 (limit 14999)"
 report $? "(error) 15000 processes"
 
 awk 'BEGIN { printf "P1 0 1"; for (i = 0; i < 2000001; ++i) printf " 1"; print "" }' \
     > "$tmpdir/bursts.txt"
-run "$MINIOS" sched "$tmpdir/bursts.txt"
+run "$MINIOS" sched -a fcfs "$tmpdir/bursts.txt"
 check_error "Too many CPU bursts at line 1 (limit 1000000)"
 report $? "(error) 1000001 CPU bursts on one 4 MB line"
 
 if [ -z "$SANITIZER" ]; then
     # Allocation failures are errors too: same contract, never success.
-    run bash -c 'ulimit -v 8000 && exec "$0" sched --csv "$1"' \
+    run bash -c 'ulimit -v 8000 && exec "$0" sched -a fcfs --csv "$1"' \
         "$MINIOS" "$tmpdir/bursts.txt"
     check_error "out of memory"
     report $? "(error) allocation failure under ulimit -v 8000"
@@ -248,7 +303,7 @@ awk 'BEGIN {
         printf "P%d %d %d %d %d %d %d %d\n", i, (i * 7) % 3000, i % 10,
                1 + i % 13, 1 + i % 5, 1 + (i * 3) % 11, 1 + i % 4, 1 + (i * 5) % 9
 }' > "$tmpdir/large.txt"
-for args in "--compare -c 1" "--compare -q 1" "-a priority -c 2 --trace" "-a rr -q 1 --csv"; do
+for args in "--compare -c 1" "--compare -q 1" "-a prio --aging 5 -c 2 --trace" "-a rr -q 1 --csv"; do
     read -r -a extra <<< "$args"
     run "$MINIOS" sched "${extra[@]}" "$tmpdir/large.txt"
     [ "$status" -eq 0 ] && [ ! -s "$err_file" ] && [ -s "$out_file" ] && in_time

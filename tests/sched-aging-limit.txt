@@ -1,0 +1,5 @@
+# Two INT_MAX priorities with INT_MAX bursts: with --aging 1 they preempt
+# each other every second tick for about 2^31 ticks, far beyond the
+# safety limit, which must reject the run quickly.
+P1 0 2147483647 2147483647
+P2 0 2147483647 2147483647

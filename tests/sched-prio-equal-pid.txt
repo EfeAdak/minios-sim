@@ -1,0 +1,6 @@
+# Equal priority never preempts, even when the newcomer has the smaller
+# pid: P1 arrives at 2 with P2's priority and waits until P2 finishes.
+# (A wrong preemption would put both in READY at 2, and the pid tie-break
+# would hand the CPU to P1.) prio without aging.
+P2 0 2 5
+P1 2 2 3

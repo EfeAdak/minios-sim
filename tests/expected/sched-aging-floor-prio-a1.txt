@@ -1,0 +1,12 @@
+Gantt (PRIO):
+| P1 0-10 | P2 10-13 |
+
+PID      Arrival Completion Turnaround Waiting Response
+P1             0         10         10       0        0
+P2             0         13         13      10       10
+Average turnaround time: 11.50
+Average waiting time: 5.00
+Average response time: 5.00
+CPU utilization: 100.00%
+Throughput: 15.38 processes/100 ticks
+Context switches: 1 (cost 0, overhead 0 ticks)

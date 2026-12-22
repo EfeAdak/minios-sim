@@ -23,8 +23,9 @@ MiniOS-Sim is a command-line operating systems simulator developed in C11 for th
 
 ```bash
 make
-./minios sched [-a fcfs|sjf|srtf|priority|rr] [-q quantum] [-c cs-cost] [--trace | --csv] <input-file>
-./minios sched --compare [-q quantum] [-c cs-cost] <input-file>
+./minios sched -a fcfs|sjf|srtf|prio|rr [-q QUANTUM] [-c SWITCH_COST] [--aging N] [--trace] [--csv] FILE   # §3, see Module A
+./minios sched -a hrrn|lottery|mlfq [-q QUANTUM] [--seed S] [--trace] [--csv] FILE   # §3, personal variant (not implemented yet)
+./minios sched --compare [-q QUANTUM] FILE   # §3
 ./minios sync race -t THREADS -n INCREMENTS [--unsafe]   # specification §5, see Module B1
 ./minios sync pc -p PRODUCERS -c CONSUMERS -b BUFFER -n ITEMS [--seed S]   # §5, see Module B2
 ./minios sync philo -n PHILOSOPHERS -m MEALS --strategy naive|ordered|waiter [--seed S]   # §5, see Module B3
@@ -34,12 +35,6 @@ make
 ./minios variant STUDENT_NO [--workload | --refs]   # specification §8, see Variant Generator
 ```
 
-The scheduling policy defaults to `fcfs`. The `-q` option (default `4`) is only accepted with `-a rr`.
-The `-c` option sets the context-switch cost in ticks (default `0`, any non-negative integer, all policies).
-The `--trace` flag appends a process state-transition trace to the normal output.
-The `--csv` flag replaces the normal output with a per-process CSV table. It cannot be combined with `--trace`.
-The `--compare` flag runs all five policies on the same workload and prints one comparison table
-(see [Algorithm Comparison](#algorithm-comparison)).
 Running `./minios` without arguments prints a one-line usage message on stderr and exits with status 1.
 Every error (invalid argument, malformed input, safety limit, out of memory, failed output write)
 is reported the same way: exactly one line on stderr, nothing on stdout, exit status 1.
@@ -47,12 +42,12 @@ is reported the same way: exactly one line on stderr, nothing on stdout, exit st
 Examples:
 
 ```bash
-./minios sched -a fcfs tests/sched-io.txt
-./minios sched -a fcfs -c 1 tests/sched-io.txt
-./minios sched -a rr -q 2 -c 1 tests/sched-rr.txt
+./minios sched -a rr -q 2 tests/sched-spec-rr.txt          # the §4 A5 worked example
+./minios sched -a fcfs --trace tests/sched-io.txt
+./minios sched -a prio --aging 5 tests/sched-aging.txt
 ./minios sched -a srtf -c 2 --trace tests/sched-srtf.txt
 ./minios sched -a fcfs --csv tests/sched-io.txt > results.csv
-./minios sched --compare -q 2 -c 1 tests/sched-srtf.txt
+./minios sched --compare -q 2 tests/sched-srtf.txt
 ```
 
 ## Source Layout
@@ -61,7 +56,7 @@ Examples:
 |------|----------|
 | `src/main.c` | Command table: dispatches `minios <command> ...` to its module and prints the top-level usage line |
 | `src/common/` | Course-wide limits (64 threads, 30 s) and shared helpers: integer parsing, monotonic clock, sleep, seeded PRNG |
-| `src/sched/` | Module A (CPU scheduling); `cli.c` parses the `sched` options |
+| `src/sched/` | Module A (CPU scheduling): `cli.c` parses the `sched` command line; `simulator.c` is the one simulation loop; `policies.c` holds the five policies as pluggable objects, aging and the PID order; `parser.c`, `trace.c`, `csv.c`, `compare.c` |
 | `src/sync/` | Module B (synchronization): `cli.c` parses the `sync` commands (`race`, `pc`, `philo`, `barber`), `counter.c` is B1, `csem.[ch]` is the custom semaphore, `prodcons.c` is B2, `philosophers.c` is B3, `barber.c` is B4 |
 | `src/deadlock/` | Module C (deadlock management): `banker.c` is the C1 algorithm and `detect.c` the C2 detection and recovery algorithm; `bank_input.c` and `detect_input.c` are the input parsers, sharing the line reader `input.c`; `cli.c` is the `deadlock` command |
 | `src/variant/` | Personal variant generator (specification §8): `gen.c` is the specification's PRNG, unchanged; `generate.c` computes the variant, workload and references; `cli.c` is the `variant` command |
@@ -69,215 +64,222 @@ Examples:
 | `docs/M2_PLAN.md` | Milestone 2 plan: architecture, dependencies, test strategy, open questions |
 | `docs/evidence/` | Recorded runs for the final report (B1 race runs and TSan race experiment, B2 buffer-1 test, B3 philosophers and B4 barber runs and TSan results, the C1 §6 check case, C2 detection and recovery runs) |
 
-## Scheduling Rules
+## Module A: CPU Scheduling
 
-Time advances in integer ticks. On every tick boundary the simulator follows the course order:
+Module A follows the course specification (§3, §4 A1–A5). This section states what §4 fixes and,
+separately, the decisions we took where it leaves a detail open
+([Design decisions](#design-decisions-not-fixed-by-4)).
 
-1. Arrivals and I/O completions enter READY, in PID order.
-2. CPU burst completion (to WAITING for the next I/O burst, or TERMINATED), then SRTF/Priority
-   preemption, then RR quantum expiry. A preempted or expired process re-enters READY at this tick.
-3. If the CPU is free, the next process is dispatched.
+### Command line (§3)
 
-| Policy   | Chooses from READY                          | Preempts the running process when             |
-|----------|---------------------------------------------|-----------------------------------------------|
-| FCFS     | Head of the READY queue (FIFO)              | Never                                         |
-| SJF      | Shortest next CPU burst                     | Never                                         |
-| SRTF     | Shortest remaining CPU burst                | A READY process has a **strictly** shorter remaining burst |
-| Priority | Smallest current priority value (0 beats 3) | A READY process has a **strictly** smaller current priority |
-| RR       | Head of the READY queue (FIFO)              | Its quantum (default 4, `-q`) is used up      |
-
-**Ties.** The course rule: *"For a tie in burst, remaining time or priority, compare time of entry
-into READY and then PID."*
-- SJF, SRTF and Priority break ties by the tick at which the process last entered READY
-  (earlier wins), then by PID.
-- FCFS and RR keep pure FIFO order. A preempted or expired process joins the tail, behind
-  processes that arrived or finished I/O at the same tick.
-- For SRTF and Priority, "joining the tail" means the process's READY entry time becomes the
-  current tick. A preempted process and a process arriving at the same tick therefore have the
-  same entry time, and the smaller PID wins (`tests/sched-srtf-tie.txt`).
-- PIDs are compared as plain strings (`strcmp`), so `P10` comes before `P2`. The same order is used
-  for same-tick admissions and for CSV rows.
-
-**Preemption on equal values.** An equal remaining time (SRTF) or an equal priority (Priority) never
-preempts; only a strictly better READY process does. The tie rule only orders READY candidates.
-A running process is not in READY, so it is not compared by entry time.
-This also prevents endless switch/cancel cycles between equal-priority processes when the switch cost is non-zero.
-
-**Aging (Priority).** The course guide asks for aging but does not fix its formula. This simulator uses:
-
-```text
-current priority = original priority - floor(total READY time / 5)
+```bash
+./minios sched -a fcfs|sjf|srtf|prio|rr [-q QUANTUM] [-c SWITCH_COST] [--aging N] [--trace] [--csv] FILE
+./minios sched -a hrrn|lottery|mlfq [-q QUANTUM] [--seed S] [--trace] [--csv] FILE
+./minios sched --compare [-q QUANTUM] FILE
 ```
 
-- `total READY time` is all the time the process has spent in READY so far, over its whole life.
-  It is not reset when the process runs or returns from I/O (`tests/sched-aging-io.txt`).
-- The interval of 5 ticks (`AGING_INTERVAL` in `src/sched/sched.h`) is a design decision.
-- Only READY processes age. A running process keeps the priority it had when dispatched.
-- Time spent waiting for a context switch counts as READY time.
-- Priorities may become negative; they are clamped at `INT_MIN`.
-- Aging can make a waiting process strictly better than the running one, which preempts it.
-  Reaching an equal priority does not (`tests/sched-aging-tie.txt`).
-- Aging changes are not shown in the trace.
+| Option | Meaning | Values |
+|--------|---------|--------|
+| `-a` | Algorithm (required): `fcfs`, `sjf`, `srtf`, `prio`, `rr` | — |
+| `-q` | RR quantum, default 4 | 1–2147483647 |
+| `-c` | Context-switch cost in ticks, default 0 | 0–2147483647 |
+| `--aging N` | prio: a READY process gains one priority level for every N ticks it waits; no aging without it | 1–2147483647 |
+| `--trace` | Print every state transition after the normal output | — |
+| `--csv` | Print only the CSV rows (header first, sorted by pid) | — |
+| `--compare` | Run the five algorithms on the file and print one summary table | — |
 
-## Context Switching
+- Options may come in any order.
+- `-q` and `--aging` are accepted with every algorithm, as the §3 command line allows; `-q` is
+  used by `rr` only, `--aging` by `prio` only.
+- With `--csv`, only the CSV rows are printed, so `--trace` has no effect.
+- `--compare` takes `-q`. As an extension it also accepts `-c` (same cost for every algorithm) and
+  `--aging N` (for prio); it cannot be combined with `-a`, `--trace`, `--csv` or `--seed`.
+- The personal-variant command line (second line): our variant is HRRN (§8.1, v = 12), developed
+  in the final stage. Until then `-a hrrn` prints `sched -a hrrn: not implemented yet`; `lottery`
+  and `mlfq`, which are not ours, print
+  `sched -a lottery: not implemented (assigned scheduling variant: hrrn)`; all exit with status 1.
+  `--seed` belongs to this command line only, `-c` and `--aging` do not.
+- Every invalid argument prints one stderr line and exits with status 1, for example
+  `Unknown scheduling policy (use fcfs, sjf, srtf, prio or rr)` (also for the old name
+  `priority`), `Invalid quantum`, `Invalid aging interval`, or the usage line (missing `-a`,
+  unknown option, missing value or file).
 
-The course guide does not define detailed context-switch rules, so the simulator uses the following:
-
-- A context switch happens when the CPU is dispatched to a process **different from the last process that ran**.
-  This includes switches after an IDLE gap.
-- No switch is counted for the very first dispatch or when the same process gets the CPU again,
-  for example after its own I/O or after an RR quantum expires with no other ready process.
-- Each switch takes `cs-cost` ticks and is shown as `[start-end:CS]` in the Gantt chart.
-  Switches are counted even when the cost is `0`. In that case they take no time and no `CS` segment is drawn.
-- A switch cannot be interrupted. Arrivals and I/O completions are still processed on every tick during the switch,
-  so processes join the ready queue at their real times and I/O keeps progressing.
-- The incoming process stays `READY` for the whole switch and becomes `RUNNING` on the first tick it executes.
-  Its READY waiting time, and priority aging, therefore continue during the switch.
-- SRTF/Priority preemption is checked again as soon as the switch ends. If a strictly better process arrived during
-  the switch, it preempts the incoming process before that process runs, which costs another switch.
-  The preempted process never ran, so it keeps its original place in the ready queue.
-  Back-to-back switches are drawn as separate `CS` segments.
-- An RR quantum only counts execution ticks, never switch ticks.
-- Metrics:
-  - **Waiting** includes the switch time spent before the process runs, so `turnaround = CPU + I/O + waiting` still holds.
-  - **Response** is measured to the first tick the process actually executes.
-  - **CPU utilization** counts only process execution ticks as busy. Switch overhead counts toward total time but not busy time.
-  - **Throughput** uses the total simulated time, including switch overhead.
-- The last output line reports the number of switches and the total overhead:
-  `Context switches: N (cost C, overhead N*C ticks)`.
-
-## Output Metrics
-
-After the per-process table, the simulator prints:
-
-| Line                      | Definition                                                        |
-|---------------------------|-------------------------------------------------------------------|
-| `Average waiting time`    | Mean of the per-process `Waiting` column                          |
-| `Average response time`   | Mean of the per-process `Response` column                         |
-| `Average turnaround time` | Mean of the per-process `Turnaround` column                       |
-| `CPU utilization`         | Process execution ticks / total ticks × 100                       |
-| `Throughput`              | Completed processes / total ticks × 100                           |
-| `Context switches`        | Switch count, cost per switch, and total overhead                 |
-
-All averages and rates are printed with two decimal places.
-They follow every policy and context-switch cost, because they are derived from the per-process values shown above.
-In code, `sched_run()` can return all of these values in a `SchedMetrics` structure (`src/sched/sched.h`)
-so that other features can reuse them without parsing the text output.
-
-## Transition Trace
-
-`--trace` works with every policy and context-switch cost. The trace is printed after the normal output,
-so the normal output stays byte-for-byte identical whether or not the flag is given.
+### Input (§4 A1)
 
 ```text
+# pid arrival priority bursts (CPU IO CPU IO ... CPU)
+P1 0 3 5 3 2
+P2 1 1 3
+P3 2 2 1 4 1
+```
+
+- One process per line; lines starting with `#` are comments. Bursts alternate CPU and I/O and
+  start and end with CPU (an odd count). I/O devices are unlimited: a process in I/O waits exactly
+  its burst length and then returns to READY.
+- Lower priority number = higher priority. Priorities must be ≥ 0 (0 is the highest; aging never
+  goes below 0), arrivals ≥ 0 and bursts ≥ 1, all within `int`. A PID has up to 31 characters and
+  must be unique. Anything else is reported as `Invalid process at line N`.
+
+### Process model and architecture (§4 A2, A3)
+
+- **PCB** (`Process` in `src/sched/sched.h`): pid, state, current and original priority, the burst
+  list, the index of the current burst, the remaining time of the current burst, and the
+  timestamps for the metrics (first dispatch, completion, accumulated waiting time, time of the
+  last entry into READY).
+- **States:** NEW, READY, RUNNING, WAITING, TERMINATED.
+- **Pluggable policies:** each algorithm is a `SchedPolicyOps` object (`src/sched/policies.c`)
+  with the hooks `pick_next` (choose a READY process), `preempts` (may a READY process replace the
+  running one), `on_tick` (prio: aging) and `ticks_to_preempt` (prio: how long aging needs, for
+  tick skipping), plus a `time_sliced` flag (RR). The one simulation loop in
+  `src/sched/simulator.c` calls these hooks; it never tests which algorithm it runs and there is
+  no copy of it per algorithm. `on_arrival` is not needed: every algorithm admits a process to
+  READY the same way.
+
+| Algorithm (§4 A3) | Chooses from READY | Preempts the running process when |
+|-------------------|--------------------|-----------------------------------|
+| `fcfs` | Head of the READY queue | Never |
+| `sjf` | Shortest next CPU burst (non-preemptive) | Never |
+| `srtf` | Shortest remaining CPU burst | A READY process has a **strictly** shorter remaining burst |
+| `prio` | Smallest current priority number | A READY process has a **strictly** smaller current priority |
+| `rr` | Head of the READY queue | Its quantum (`-q`, default 4) is used up |
+
+### Deterministic rules (§4 A4)
+
+At each tick t, in this order:
+1. Processes arriving at t and processes finishing I/O at t enter READY, in increasing pid order.
+2. A running process whose CPU burst ends goes to WAITING or TERMINATED; then (prio) aging is
+   applied; then a running process that is preempted (srtf, prio) or whose quantum expires (rr)
+   goes to the tail of READY.
+3. If the CPU is free, the scheduler dispatches a process.
+
+- **Ties** (equal burst, remaining time or priority) go to the earlier entry into READY, then to
+  the smaller pid. A preempted or expired process enters READY at t, after the processes of
+  rule 1, so it is at the tail.
+- **Context switch:** counted whenever the CPU moves from one process to a different one (also
+  across an IDLE gap); not for the first dispatch, and not when the same process gets the CPU
+  again. With `-c C` each switch costs C ticks in which no process runs.
+- An idle CPU is shown as `IDLE`.
+
+### Output (§4 A5)
+
+The §4 A5 worked example (`tests/sched-spec-rr.txt`, RR, quantum 2) gives exactly the expected
+Gantt chart and results:
+
+```text
+$ ./minios sched -a rr -q 2 tests/sched-spec-rr.txt
+Gantt (RR):
+| P1 0-2 | P2 2-4 | P3 4-5 | P1 5-7 | P2 7-8 | P1 8-9 |
+
+PID      Arrival Completion Turnaround Waiting Response
+P1             0          9          9       4        0
+P2             1          8          7       4        1
+P3             2          5          3       2        2
+Average turnaround time: 6.33
+Average waiting time: 3.33
+Average response time: 1.00
+CPU utilization: 100.00%
+Throughput: 33.33 processes/100 ticks
+Context switches: 5 (cost 0, overhead 0 ticks)
+```
+
+- **Gantt chart** in the format of §4 A5, `| P1 0-2 | P2 2-4 | ... |`, preceded by a line naming
+  the algorithm. Idle time is `| IDLE 3-4 |`, a context switch with `-c` is `| CS 3-4 |`.
+- **Per-process table** (input order): arrival; completion; turnaround = completion − arrival;
+  waiting = total time in READY; response = first dispatch − arrival.
+- **Averages** of turnaround, waiting and response with 2 decimals; **CPU utilization** (%); **throughput**
+  (processes per 100 ticks); the number of **context switches**, with the cost and the total overhead.
+- `--trace` appends every transition after the normal output, in the format of §4 A2,
+  `t=5 P2 READY -> RUNNING`:
+
+```text
+$ ./minios sched -a fcfs --trace tests/sched-io.txt
+...
 Trace (FCFS):
-Tick  PID      From        To          Event
-   0  P1       NEW         READY       arrival
-   0  P1       READY       RUNNING     dispatch
-   1  P2       NEW         READY       arrival
-   2  P1       RUNNING     WAITING     io-start
-   2  P2       READY       RUNNING     dispatch
-   3  P2       RUNNING     TERMINATED  terminate
-   4  P1       WAITING     READY       io-done
-   4  P1       READY       RUNNING     dispatch
-   5  P1       RUNNING     TERMINATED  terminate
+t=0 P1 NEW -> READY
+t=0 P1 READY -> RUNNING
+t=1 P2 NEW -> READY
+t=2 P1 RUNNING -> WAITING
+t=2 P2 READY -> RUNNING
+t=3 P2 RUNNING -> TERMINATED
+t=4 P1 WAITING -> READY
+t=4 P1 READY -> RUNNING
+t=5 P1 RUNNING -> TERMINATED
 ```
 
-| Event             | Transition             | Meaning                                                      |
-|-------------------|------------------------|--------------------------------------------------------------|
-| `arrival`         | NEW → READY            | Process arrives                                              |
-| `io-done`         | WAITING → READY        | I/O burst finished                                           |
-| `preempt`         | RUNNING → READY        | SRTF/Priority preemption                                     |
-| `quantum-expired` | RUNNING → READY        | RR quantum used up                                           |
-| `dispatch`        | READY → RUNNING        | Process starts executing                                     |
-| `io-start`        | RUNNING → WAITING      | CPU burst finished, next burst is I/O                        |
-| `terminate`       | RUNNING → TERMINATED   | Last CPU burst finished                                      |
-| `switch-start`    | `-` (no state change)  | Context switch to this process begins (only when cost > 0)   |
-| `switch-cancel`   | `-` (no state change)  | Switched-in process is preempted before it runs              |
-
-The course guide does not define a trace format, so these design decisions apply:
-
-- **Tick** is the tick boundary at which the transition happens. A burst whose last tick is `t-1`
-  completes at tick `t`, the same value as the Gantt segment end and the `Completion` column.
-- **Same-tick order** follows the course rule: *"On each tick, first move arrivals and completed I/O
-  to READY in PID order. Next handle burst completion, quantum expiry or preemption. A process that is
-  preempted or exhausts its quantum joins the tail of READY. Then dispatch if the CPU is free."*
-  1. Arrivals and I/O completions (`arrival`/`io-done`) in PID order.
-  2. CPU burst completion (`io-start`/`terminate`), then SRTF/Priority preemption (`preempt` or
-     `switch-cancel`, after priority aging), then RR quantum expiry (`quantum-expired`).
-     A preempted or expired process joins the tail of READY, behind processes that arrived at the same tick.
-  3. Dispatch: `switch-start` when a paid switch is needed, then `dispatch` immediately if no switch
-     is pending, otherwise `cost` ticks later.
-- **Context switches**: the incoming process stays `READY` during the switch. Its `dispatch`
-  (READY → RUNNING) is recorded when the switch ends. Arrivals and I/O completions during a switch
-  appear at their real ticks. With cost `0`, switches are counted but produce no trace line.
-- An RR process whose quantum expires with no other ready process shows `quantum-expired` followed by
-  `dispatch` at the same tick.
-- Priority aging changes are not traced, because they are not state transitions.
-
-## CSV Output
-
-`--csv` works with every policy and context-switch cost. In CSV mode, stdout contains only the header
-and one row per process:
+- `--csv` prints only the header `pid,arrival,completion,turnaround,waiting,response` and one row
+  per process, sorted by pid (the format of the hidden tests):
 
 ```text
-$ ./minios sched -a fcfs --csv tests/sched-io.txt
+$ ./minios sched -a rr -q 2 --csv tests/sched-spec-rr.txt
 pid,arrival,completion,turnaround,waiting,response
-P1,0,5,5,0,0
-P2,1,3,2,1,1
+P1,0,9,9,4,0
+P2,1,8,7,4,1
+P3,2,5,3,2,2
 ```
 
-- The columns have the same values as the text table: `turnaround = completion - arrival`.
-  `waiting` includes context-switch time, and `response` is measured to the first executed tick.
-- Rows are sorted by PID using plain string comparison (`strcmp`), not input order.
-  This is the same PID order used for same-tick admissions, so `P10` sorts before `P2`.
-- No Gantt chart, metrics, trace or other text is written to stdout.
-- **PID rules and quoting**: a PID is any token of up to 31 characters that does not start with `#`.
-  The parser splits on whitespace, so a PID can never contain a space, tab, CR or LF.
-  A PID may contain a comma or double quote. Such a PID is written as an RFC 4180 quoted field,
-  with inner quotes doubled, for example `A,1` becomes `"A,1"` and `B"2` becomes `"B""2"`.
-  All other PIDs are written unchanged, and the numeric fields never need quoting.
-- `--csv` with `--trace` is rejected because the trace would mix into the CSV.
-  The error goes to stderr with exit status 1, like every other invalid argument, and stdout stays empty.
-
-## Algorithm Comparison
-
-`--compare` runs FCFS, SJF, SRTF, preemptive Priority with aging, and RR on the same workload,
-then prints a single table. No Gantt charts or process tables are printed in this mode.
+  A PID containing a comma or double quote is written as an RFC 4180 quoted field (`A,1` becomes
+  `"A,1"`, `B"2` becomes `"B""2"`); the parser splits on whitespace, so a PID never contains a
+  space, tab, CR or LF.
+- `--compare` runs FCFS, SJF, SRTF, PRIO and RR on deep copies of the same workload and prints one
+  table; every row equals a separate `./minios sched -a <algorithm>` run:
 
 ```text
 $ ./minios sched --compare tests/sched-srtf.txt
-Comparison (RR quantum 4, context-switch cost 0):
-Algorithm  Avg Waiting  Avg Response  Avg Turnaround  CPU Util %  Throughput  Context Switches
-FCFS              4.00          4.00            7.67      100.00       27.27                 2
-SJF               3.33          3.33            7.00      100.00       27.27                 2
-SRTF              1.67          0.00            5.33      100.00       27.27                 4
-PRIORITY          1.67          0.00            5.33      100.00       27.27                 4
-RR                3.33          2.00            7.00      100.00       27.27                 3
+Comparison (RR quantum 4, context-switch cost 0, prio without aging):
+Algorithm  Avg Turnaround  Avg Waiting  Avg Response  CPU Util %  Throughput  Context Switches
+FCFS                 7.67         4.00          4.00      100.00       27.27                 2
+SJF                  7.00         3.33          3.33      100.00       27.27                 2
+SRTF                 5.33         1.67          0.00      100.00       27.27                 4
+PRIO                 5.33         1.67          0.00      100.00       27.27                 4
+RR                   7.00         3.33          2.00      100.00       27.27                 3
 ```
 
-- Each policy runs on its own deep copy of the loaded workload, burst arrays included.
-  The original is never run, so one policy's state changes cannot affect another.
-- Values come straight from each run's `SchedMetrics`. They are neither recomputed nor parsed from text,
-  so every row matches a separate `./minios sched -a <policy> ...` run.
-  `Throughput` uses the same unit as the normal output (processes per 100 ticks).
-- `-c` applies the same context-switch cost to all five policies.
-- `-q` changes only RR's quantum (default 4) and is allowed without `-a rr` in this mode.
-- `--compare` cannot be combined with `-a`, `--trace` or `--csv`. These combinations, and invalid
-  `-q`/`-c` values, are rejected with a message on stderr, exit status 1 and empty stdout.
+### Design decisions (not fixed by §4)
 
-To remove compiled files:
+These are our decisions, not requirements of the specification:
 
-```bash
-make clean
-```
+- **Aging formula.** current priority = max(0, original priority − ⌊total READY time / N⌋).
+  - *Cumulative:* the READY time is counted over the whole life of the process and is not reset
+    when it runs or returns from I/O (`tests/sched-aging-io.txt`). §4 says "for every N ticks it
+    waits"; a per-period counter would also be a reading.
+  - *No reset after dispatch:* a dispatched process keeps its aged priority; only READY
+    processes age, and a running process does not age further.
+  - *Where in the tick:* after the arrivals and the burst end of rule 1 and 2, before the
+    preemption check, so a process that reaches a better priority at t preempts at t.
+  - Time spent waiting for a context switch counts as READY time.
+  - Aging changes are not shown in the trace (they are not state transitions).
+- **Equal values never preempt.** srtf and prio preempt only for a strictly better READY process;
+  the tie rule orders READY processes only. This also rules out endless switch/cancel cycles
+  between equal-priority processes when the switch cost is non-zero
+  (`tests/sched-aging-tie.txt`, `tests/sched-prio-equal-pid.txt`).
+- **PID order.** "Smaller pid" uses a natural order: digit runs compare as numbers, so `P2` comes
+  before `P10`; other characters compare by byte, so `B` comes before `P1`; two PIDs that differ
+  only in leading zeros (`P01`, `P1`) fall back to plain byte order. The same order is used for
+  admissions in the same tick, every tie-break and the CSV rows (`tests/sched-pid-order.txt`).
+- **Context switch details.** The incoming process stays READY during the switch and becomes
+  RUNNING on its first executed tick, so its waiting time includes the switch and its response
+  time is measured to that tick. A switch is not interrupted; arrivals and I/O completions during
+  a switch are still processed at their ticks. If a strictly better process arrived during the
+  switch, it preempts the incoming process before that runs (another switch; the trace shows
+  `switch-cancel`). The RR quantum counts execution ticks only. Switch ticks count toward the
+  total time but not as busy time. In the trace, a switch is shown as `t=3 P2 switch-start`.
+- **Report layout:** the header lines (`Gantt (RR):`, `Trace (RR):`, `Comparison (...)`), the
+  table layout and `CPU utilization: 100.00%` with 2 decimals; §4 fixes the Gantt line, the trace
+  line and the CSV format, not these.
+- **Command line:** `-a` is required (the §3 command line has no default algorithm); priorities
+  below 0 are rejected; if an option is given twice, the last value wins.
+- **Completion time:** a burst whose last tick is `t-1` completes at `t` (the Gantt cell end, the
+  `Completion` column and the trace tick agree). Total time runs from 0 to the last completion,
+  so IDLE time before the first arrival counts toward utilization and throughput.
+- **Row order:** the text table lists processes in input order; the CSV lists them in pid order.
 
-## Limits
+### Limits
 
 The course requires every command to finish on its own within 30 seconds.
 
 **Large values.**
-- Any non-negative `int` arrival, any positive `int` burst, and any `-q`/`-c` up to `INT_MAX` are accepted.
+- Any non-negative `int` arrival and priority, any positive `int` burst, and any `-q`/`-c`/`--aging`
+  up to `INT_MAX` are accepted.
 - All times, waiting/response/turnaround values, switch counts and overheads are 64-bit.
   Results beyond `INT_MAX`, for example a completion time of `12884901882`, are printed correctly.
 - Ticks in which nothing can change are processed in one step instead of one by one. These are
@@ -301,21 +303,9 @@ The values are in `src/sched/sched.h` and were chosen from measured costs:
 - Typical workloads are far below the limits. 2,000 processes with 10,000 bursts take about a second, even with `--compare`.
 - Workloads that need millions of separate scheduling decisions are rejected. Examples:
   - RR with `-q 1` and bursts of billions of ticks;
-  - Priority with long overlapping bursts, where aging makes the processes preempt each other every few ticks.
+  - prio with `--aging 1` and two INT_MAX priorities with INT_MAX bursts, which preempt each other
+    every second tick (`tests/sched-aging-limit.txt`).
 - There are no other limits: input lines may have any length, and a PID may have up to 31 characters.
-
-## Input Format
-
-Each non-empty line describes one process. Lines starting with `#` are comments.
-
-```text
-# pid arrival priority bursts
-P1 0 3 2 2 1
-P2 1 1 1
-```
-
-Bursts alternate between CPU and I/O and must start and end with a CPU burst (odd count).
-For example, `P1 0 3 2 2 1` arrives at time 0 with priority 3 and runs CPU 2, I/O 2, CPU 1.
 
 ## Module B: Process Synchronization
 
@@ -1457,7 +1447,7 @@ make tsan-race   # controlled experiment: the data race of sync race --unsafe (p
 - Every test prints `PASS` or `FAIL`, and each suite ends with `Total: N, passed: P, failed: F`.
   If any test fails, the command exits with a non-zero status.
 - `make test` runs six suites:
-  - `tests/run-sched-tests.sh` (Module A, 99 tests);
+  - `tests/run-sched-tests.sh` (Module A, 141 tests, see [Module A tests](#module-a-tests));
   - `tests/run-sync-tests.sh` (Module B, 141 tests, see [Module B tests: common rules](#module-b-tests-common-rules), [Module B1 tests](#module-b1-tests),
     [Module B2 tests](#module-b2-tests), [Module B3 tests](#module-b3-tests) and
     [Module B4 tests](#module-b4-tests));
@@ -1467,9 +1457,9 @@ make tsan-race   # controlled experiment: the data race of sync race --unsafe (p
     [Variant generator tests](#variant-generator-tests));
   - `tests/test_common.c` (24 checks);
   - `tests/test_csem.c` (semaphore unit test, 23 checks).
-- The Module A suite has 99 tests:
-  - 42 hand-verified expected outputs
-  - 47 invalid inputs, invocations and safety-limit cases
+- The Module A suite has 141 tests:
+  - 64 hand-verified expected outputs (the §4 A5 worked example among them)
+  - 67 invalid inputs, invocations and safety-limit cases
   - 3 generated error cases: too many processes; too many CPU bursts on one 4 MB line;
     an allocation failure forced with `ulimit -v`
   - 2 output write errors (stdout redirected to `/dev/full`)
@@ -1482,7 +1472,7 @@ make tsan-race   # controlled experiment: the data race of sync race --unsafe (p
 - Every command must also finish within 30 seconds, or the test fails.
 - `make asan` runs the same tests except the `ulimit -v` ones: AddressSanitizer reserves a huge amount
   of virtual memory and cannot start under `ulimit -v`. It also skips the Module B time-limit
-  tests, which need the separate 200 ms build. So `make asan` reports 98 (Module A), 129
+  tests, which need the separate 200 ms build. So `make asan` reports 140 (Module A), 129
   (Module B), 79 (Module C), 55 (variant generator), 24 and 23 tests.
 - `make tsan` covers the threaded code only. Module C and the variant generator create no
   threads, so they are checked by `make test` and `make asan`.
@@ -2076,10 +2066,52 @@ Each experiment fails if TSan does not report what is expected or reports anythi
 `docs/evidence/b1-tsan-race.txt`. It shows the read at `counter.c:127` and the write at
 `counter.c:128`, the two lines of the unsynchronized load/store.
 
-### FCFS test (`tests/sched-io.txt`)
+### Module A tests
 
-The fixture `tests/sched-io.txt` contains two processes, one of which performs I/O.
-Its expected FCFS output is stored in `tests/expected/sched-io-fcfs.txt`, computed by hand:
+`tests/run-sched-tests.sh` (`bash tests/run-sched-tests.sh` after `make`). Every expected output
+was **computed by hand**; none was produced by the program. The M1 expected files were converted
+to the §4 A5 layout mechanically (Gantt `| P1 0-2 |`, table columns in the §4 order with the
+arrival from the fixture, the averages in the order turnaround, waiting, response, trace lines
+`t=0 P1 NEW -> READY`, the compare columns in the same order). No value was recomputed and none
+was taken from program output. The CSV files needed no change.
+
+#### §4 A5 worked example (`tests/sched-spec-rr.txt`)
+
+```text
+P1 0 1 5
+P2 1 1 3
+P3 2 1 1
+```
+
+RR with quantum 2, by hand:
+
+| Tick | Event (§4 A4 order) |
+|------|---------------------|
+| 0 | P1 arrives and runs |
+| 1 | P2 arrives (READY: P2) |
+| 2 | P3 arrives (rule 1), then P1's quantum expires and it joins the tail (rule 2): READY P2, P3, P1; P2 runs |
+| 4 | P2's quantum expires: READY P3, P1, P2; P3 runs |
+| 5 | P3 terminates; P1 runs |
+| 7 | P1's quantum expires: READY P2, P1; P2 runs |
+| 8 | P2 terminates; P1 runs |
+| 9 | P1 terminates |
+
+- Gantt `| P1 0-2 | P2 2-4 | P3 4-5 | P1 5-7 | P2 7-8 | P1 8-9 |`.
+- Completion 9 / 8 / 5; turnaround 9 / 7 / 3; waiting 4 (2–5) / 4 (1–2, 4–7) / 2 (2–4);
+  response 0 / 1 / 2.
+- Averages: turnaround 19/3 = 6.33, waiting 10/3 = 3.33, response 3/3 = 1.00.
+- Context switches 5 (P1→P2→P3→P1→P2→P1; the first dispatch is not a switch); CPU utilization
+  9/9 = 100%; throughput 3/9 × 100 = 33.33.
+
+Three tests: the text output, the text output with `--trace` (every transition by hand) and the
+CSV output, each byte for byte.
+
+#### FCFS with I/O (`tests/sched-io.txt`, the course guide's example)
+
+```text
+P1 0 3 2 2 1
+P2 1 1 1
+```
 
 | Time | CPU  | Reason                                                     |
 |------|------|------------------------------------------------------------|
@@ -2088,253 +2120,113 @@ Its expected FCFS output is stored in `tests/expected/sched-io-fcfs.txt`, comput
 | 3-4  | IDLE | No ready process while P1 is still in I/O                  |
 | 4-5  | P1   | P1 returns from I/O at 4 and runs its final CPU burst      |
 
-- P1: waiting 0, response 0, turnaround 5, completion 5
-- P2: waiting 1, response 1, turnaround 2, completion 3
-- Averages: waiting (0+1)/2 = 0.50, response (0+1)/2 = 0.50, turnaround (5+2)/2 = 3.50
-- CPU utilization: 4 busy ticks / 5 ticks = 80.00%
-- Throughput: 2 processes / 5 ticks = 40.00 processes/100 ticks
-- Context switches: 2 (P1 to P2, then P2 to P1 after the idle gap), cost 0
-
-To rebuild and verify from a clean state:
+- P1: completion 5, turnaround 5, waiting 0, response 0; P2: completion 3, turnaround 2,
+  waiting 1, response 1.
+- Averages: turnaround 3.50, waiting 0.50, response 0.50; CPU utilization 4/5 = 80.00%;
+  throughput 2/5 × 100 = 40.00; context switches 2 (P1 to P2, then P2 to P1 after the idle gap).
 
 ```bash
-make clean
-make
 ./minios sched -a fcfs tests/sched-io.txt | diff -u tests/expected/sched-io-fcfs.txt -
 ```
 
-The test passes when `diff` prints nothing and exits with status 0 (check with `echo $?`).
-Any difference is shown as a unified diff (`-` expected, `+` actual).
+#### Aging, prio and the PID order (new for §4)
 
-### Edge-case test: RR quantum boundaries (`tests/sched-rr-quantum.txt`)
+All by hand (see [Design decisions](#design-decisions-not-fixed-by-4)):
 
-Purpose: check the two RR boundary cases that no other fixture reaches.
-1. A CPU burst ends at the exact tick its quantum expires. The burst completion is handled first
-   (step 2 of [Scheduling Rules](#scheduling-rules)), so the process terminates or starts I/O.
-   It must not be marked `quantum-expired` and must not re-enter READY.
-2. A quantum expires while no other process is READY. The same process is dispatched again at the
-   same tick, and no context switch is counted or drawn (see [Context Switching](#context-switching)).
+| Test | Input | Expected |
+|------|-------|----------|
+| prio without aging | `sched-aging.txt` (P1 prio 3 burst 12, P2 prio 4 burst 1) | P1 0–12, P2 12–13 |
+| `--aging 1` | the same | t=1: P2 = 3 = P1, no preemption; t=2: P2 = 2 < 3 preempts: P1 0–2, P2 2–3, P1 3–13 |
+| `--aging 5` (M1 behaviour) | the same | P2 preempts at 10 |
+| `--aging 2147483647` | the same | same as without aging |
+| floor 0 | `sched-aging-floor.txt` (P1 prio 0, P2 prio 2), `--aging 1` | P2 stops at 0 = P1 and never preempts: P1 0–10, P2 10–13 (without the floor: −1 at t=3, preemption) |
+| down to 0 | `sched-aging-zero.txt` (P1 prio 1, P2 prio 2), `--aging 1` | P2 reaches 0 < 1 at t=2 and preempts |
+| equal priority | `sched-prio-equal.txt` | P2 arrives with P1's priority and waits; P3 preempts P1; then P2 (READY since 2) runs before P1 (READY since 3) |
+| equal priority, smaller pid | `sched-prio-equal-pid.txt` | P1 arrives at 2 with P2's priority and the smaller pid: no preemption, P2 0–5, P1 5–8 |
+| compare with aging | `--compare --aging 1 tests/sched-aging.txt` | all five rows by hand |
+| PID order | `sched-pid-order.txt` (P10, P2, B, P1, equal values) | B, P1, P2, P10 with fcfs, sjf, srtf and prio (CSV), and in the trace (admission order) |
 
-The fixture is run with quantum 2 and switch cost 1, so every switch is visible as a `CS` segment:
+The aging cases from M1 (`sched-aging-tie.txt`, `sched-aging-io.txt`, `sched-aging.txt`) run with
+`--aging 5`, the interval M1 used; their expected outputs are unchanged, so the floor at 0 never
+changed them.
 
-```text
-P1 0 1 4 1 3     # arrives at 0: CPU 4, I/O 1, CPU 3
-P2 1 1 2         # arrives at 1: CPU 2
-```
+#### Other expected-output tests (from M1, converted)
 
-Hand computation:
+| Expected file | Command | What it checks |
+|---------------|---------|----------------|
+| `sched-io-fcfs-c1.txt` | `-a fcfs -c 1 tests/sched-io.txt` | I/O completes during a switch; idle gap disappears |
+| `sched-cs-fcfs.txt`, `-c2` | `-a fcfs [-c 2] tests/sched-cs.txt` | Switch counted at cost 0, no `CS` cell; no switch on same-process return |
+| `sched-sjf-sjf.txt`, `-c1` | `-a sjf [-c 1] tests/sched-sjf.txt` | SJF with and without switch cost |
+| `sched-priority-priority-c1.txt` | `-a prio --aging 5 -c 1 tests/sched-priority.txt` | Priority preemption with switch cost |
+| `sched-srtf-srtf-c2.txt` | `-a srtf -c 2 tests/sched-srtf.txt` | Arrival during a switch, preemption after the switch |
+| `sched-rr-rr-q2-c1.txt` | `-a rr -q 2 -c 1 tests/sched-rr.txt` | Quantum excludes switch ticks |
+| `sched-fcfs-fcfs.txt`, `sched-fcfs-sjf.txt` | `-a fcfs` / `-a sjf tests/sched-fcfs.txt` | Three processes; SJF picks the shorter one |
+| `sched-idle-fcfs.txt`, `sched-idle-priority-c2.txt` | `tests/sched-idle.txt` | IDLE before the first arrival counts in total time |
+| `sched-*-trace.txt` (10) | `--trace` | Every transition, same-tick order, `switch-start`/`switch-cancel`, burst end at quantum expiry, arrival and I/O completion in one tick |
+| `sched-rr-quantum-rr-q2-c1-trace.txt` | `-a rr -q 2 -c 1 --trace tests/sched-rr-quantum.txt` | A burst ends exactly at quantum expiry (no expiry); a quantum expires with nobody else READY (no switch) |
+| `*.csv` (11) | `--csv` | CSV format, PID sorting, RFC 4180 quoting, a 6 KB input line |
+| `sched-*-compare*.txt` (4) | `--compare` | Comparison table, quantum and cost, `INT_MAX` values |
+| `sched-intmax-fcfs-cmax.txt`/`.csv` | `-a fcfs -c 2147483647 tests/sched-intmax.txt` | `INT_MAX` arrival, bursts and switch cost; results beyond 32 bits |
+| `sched-io-fcfs.csv` (4 more runs) | `-q 2`, `--aging 3`, `--trace --csv`, options in another order | §3: `-q` and `--aging` accepted with fcfs, `--csv` alone wins |
 
-| Tick | Event                                                                                  |
-|------|----------------------------------------------------------------------------------------|
-| 0    | P1 arrives and runs (first dispatch, no switch)                                        |
-| 1    | P2 arrives and waits in READY                                                          |
-| 2    | P1 has used its quantum (2 of 4 ticks done) and joins the tail; switch to P2 (CS 2-3)  |
-| 5    | P2 finishes its only burst exactly at quantum expiry: `terminate`, no expiry; switch to P1 (CS 5-6) |
-| 8    | P1 finishes its 4-tick burst exactly at quantum expiry: `io-start` (I/O 8-9), CPU IDLE |
-| 9    | P1 returns from I/O; it was the last process on the CPU, so no switch                  |
-| 11   | P1's quantum expires with nobody else READY: `quantum-expired`, then `dispatch` at 11, no switch |
-| 12   | P1 terminates                                                                          |
+Expected-output cases must exit with status 0 and write nothing to stderr; on failure the script
+prints a unified diff (`-` expected, `+` actual).
 
-- P1: completion 12, turnaround 12 - 0 = 12, waiting 12 - 7 (CPU) - 1 (I/O) = 4 (READY 2-6), response 0
-- P2: completion 5, turnaround 5 - 1 = 4, waiting 4 - 2 = 2 (READY 1-3), response 3 - 1 = 2
-- Averages: waiting (4+2)/2 = 3.00, response (0+2)/2 = 1.00, turnaround (12+4)/2 = 8.00
-- CPU utilization: 9 execution ticks / 12 = 75.00%. Throughput: 2 / 12 × 100 = 16.67
-- Context switches: 2 (ticks 2 and 5). Ticks 9 and 11 give the CPU back to the same process, so no switch.
-- The Gantt chart merges consecutive ticks of the same process, so 9-11 and 11-12 appear as one `[9-12:P1]`.
+#### Error-handling tests
 
-Run and compare:
-
-```bash
-make
-./minios sched -a rr -q 2 -c 1 --trace tests/sched-rr-quantum.txt | diff -u tests/expected/sched-rr-quantum-rr-q2-c1-trace.txt -
-```
-
-The test passes when `diff` prints nothing and exits with status 0. Expected output
-(`tests/expected/sched-rr-quantum-rr-q2-c1-trace.txt`):
-
-```text
-Gantt (RR):
- [0-2:P1] [2-3:CS] [3-5:P2] [5-6:CS] [6-8:P1] [8-9:IDLE] [9-12:P1]
-
-PID      Waiting Response  Turnaround  Completion
-P1             4        0          12          12
-P2             2        2           4           5
-Average waiting time: 3.00
-Average response time: 1.00
-Average turnaround time: 8.00
-CPU utilization: 75.00%
-Throughput: 16.67 processes/100 ticks
-Context switches: 2 (cost 1, overhead 2 ticks)
-
-Trace (RR):
-Tick  PID      From        To          Event
-   0  P1       NEW         READY       arrival
-   0  P1       READY       RUNNING     dispatch
-   1  P2       NEW         READY       arrival
-   2  P1       RUNNING     READY       quantum-expired
-   2  P2       -           -           switch-start
-   3  P2       READY       RUNNING     dispatch
-   5  P2       RUNNING     TERMINATED  terminate
-   5  P1       -           -           switch-start
-   6  P1       READY       RUNNING     dispatch
-   8  P1       RUNNING     WAITING     io-start
-   9  P1       WAITING     READY       io-done
-   9  P1       READY       RUNNING     dispatch
-  11  P1       RUNNING     READY       quantum-expired
-  11  P1       READY       RUNNING     dispatch
-  12  P1       RUNNING     TERMINATED  terminate
-```
-
-### Error test: output write failure (`src/sched/cli.c`)
-
-Purpose: the `sched` command (`src/sched/cli.c`, part of `src/main.c` until Milestone 2) flushes
-stdout at the end and checks `ferror(stdout)`. If the results could not
-be written (for example on a full disk), it must report an error instead of exiting with status 0
-and silently losing the output. Linux provides `/dev/full`, where every write fails with `ENOSPC`.
-
-Two cases are tested:
-- `sched -a fcfs tests/sched-io.txt`: the short output stays in the stdio buffer, so the failure is
-  detected by the final `fflush`.
-- `sched -a fcfs --trace tests/sched-long-line.txt`: about 260 KB of output, so writes already fail
-  while the simulator is printing.
-
-Each case must exit with status 1, write nothing to the captured stdout, and print exactly one stderr line,
-compared byte for byte: `Error writing output`.
-
-Reproduce:
-
-```bash
-make
-./minios sched -a fcfs tests/sched-io.txt > /dev/full
-echo "exit status: $?"
-```
-
-Expected output (the first line is on stderr):
-
-```text
-Error writing output
-exit status: 1
-```
-
-### All expected-output tests
-
-Every file in `tests/expected/` was computed by hand. `make test` runs all of them:
-
-| Expected file             | Command                                          | What it checks                                         |
-|---------------------------|--------------------------------------------------|--------------------------------------------------------|
-| `sched-io-fcfs.txt`       | `./minios sched -a fcfs tests/sched-io.txt`      | FCFS with I/O, cost 0                                  |
-| `sched-io-fcfs-c1.txt`    | `./minios sched -a fcfs -c 1 tests/sched-io.txt` | I/O completes during a switch; idle gap disappears     |
-| `sched-cs-fcfs.txt`       | `./minios sched -a fcfs tests/sched-cs.txt`      | Switch counted at cost 0, no `CS` segment              |
-| `sched-cs-fcfs-c2.txt`    | `./minios sched -a fcfs -c 2 tests/sched-cs.txt` | No switch on same-process return; switch after IDLE    |
-| `sched-sjf-sjf.txt`       | `./minios sched -a sjf tests/sched-sjf.txt`      | SJF, cost 0                                            |
-| `sched-sjf-sjf-c1.txt`    | `./minios sched -a sjf -c 1 tests/sched-sjf.txt` | SJF with switch cost 1                                 |
-| `sched-priority-priority-c1.txt` | `./minios sched -a priority -c 1 tests/sched-priority.txt` | Priority preemption with switch cost |
-| `sched-srtf-srtf-c2.txt`  | `./minios sched -a srtf -c 2 tests/sched-srtf.txt` | Arrival during a switch, preemption after the switch |
-| `sched-rr-rr-q2-c1.txt`   | `./minios sched -a rr -q 2 -c 1 tests/sched-rr.txt` | Quantum excludes switch ticks                       |
-| `sched-io-fcfs-trace.txt` | `./minios sched -a fcfs --trace tests/sched-io.txt` | FCFS trace with I/O                                 |
-| `sched-srtf-srtf-trace.txt` | `./minios sched -a srtf --trace tests/sched-srtf.txt` | SRTF preemptions                                |
-| `sched-aging-priority-trace.txt` | `./minios sched -a priority --trace tests/sched-aging.txt` | Priority preemption caused by aging    |
-| `sched-rr-boundary-rr-trace.txt` | `./minios sched -a rr --trace tests/sched-rr-boundary.txt` | Arrival and quantum expiry at the same tick |
-| `sched-tie-fcfs-trace.txt` | `./minios sched -a fcfs --trace tests/sched-tie.txt` | Arrival and I/O completion at the same tick (PID order) |
-| `sched-srtf-srtf-c2-trace.txt` | `./minios sched -a srtf -c 2 --trace tests/sched-srtf.txt` | Arrival during a switch, `switch-cancel` |
-| `sched-io-fcfs-c3-trace.txt` | `./minios sched -a fcfs -c 3 --trace tests/sched-io.txt` | I/O completes in the middle of a switch  |
-| `sched-arrival-burst-fcfs-trace.txt` | `./minios sched -a fcfs --trace tests/sched-arrival-burst.txt` | Arrival and CPU burst completion at the same tick |
-| `sched-rr-quantum-rr-q2-c1-trace.txt` | `./minios sched -a rr -q 2 -c 1 --trace tests/sched-rr-quantum.txt` | Burst ends exactly at quantum expiry; quantum expires with no other READY process (no switch) |
-| `sched-io-fcfs.csv`       | `./minios sched -a fcfs --csv tests/sched-io.txt` | Course CSV example                                     |
-| `sched-arrival-burst-fcfs.csv` | `./minios sched -a fcfs --csv tests/sched-arrival-burst.txt` | PID sorting (input order P2, P1, P3)  |
-| `sched-tie-fcfs.csv`      | `./minios sched -a fcfs --csv tests/sched-tie.txt` | PID sorting (input order P2, P1)                      |
-| `sched-sjf-sjf-c1.csv`    | `./minios sched -a sjf -c 1 --csv tests/sched-sjf.txt` | SJF with switch cost                              |
-| `sched-srtf-srtf.csv`     | `./minios sched -a srtf --csv tests/sched-srtf.txt` | SRTF, cost 0                                         |
-| `sched-srtf-srtf-c2.csv`  | `./minios sched -a srtf -c 2 --csv tests/sched-srtf.txt` | SRTF with switch cost                           |
-| `sched-aging-priority.csv` | `./minios sched -a priority --csv tests/sched-aging.txt` | Priority with aging, cost 0                    |
-| `sched-priority-priority-c1.csv` | `./minios sched -a priority -c 1 --csv tests/sched-priority.txt` | Priority with switch cost      |
-| `sched-rr-rr-q2-c1.csv`   | `./minios sched -a rr -q 2 -c 1 --csv tests/sched-rr.txt` | RR with switch cost                            |
-| `sched-csv-escape-fcfs.csv` | `./minios sched -a fcfs --csv tests/sched-csv-escape.txt` | RFC 4180 quoting of PIDs with `,` and `"` |
-| `sched-io-compare.txt`    | `./minios sched --compare tests/sched-io.txt`     | Comparison on the course workload                     |
-| `sched-srtf-compare.txt`  | `./minios sched --compare tests/sched-srtf.txt`   | Comparison, default quantum 4, cost 0                 |
-| `sched-srtf-compare-q2-c1.txt` | `./minios sched --compare -q 2 -c 1 tests/sched-srtf.txt` | Comparison with RR quantum 2 and cost 1 |
-| `sched-fcfs-fcfs.txt`     | `./minios sched -a fcfs tests/sched-fcfs.txt`     | FCFS, three processes                                 |
-| `sched-fcfs-sjf.txt`      | `./minios sched -a sjf tests/sched-fcfs.txt`      | SJF picks the shorter of two waiting processes        |
-| `sched-idle-fcfs.txt`     | `./minios sched -a fcfs tests/sched-idle.txt`     | IDLE before the first arrival counts in total time    |
-| `sched-idle-priority-c2.txt` | `./minios sched -a priority -c 2 tests/sched-idle.txt` | Initial IDLE, priority choice, switch cost  |
-| `sched-srtf-tie-srtf-trace.txt` | `./minios sched -a srtf --trace tests/sched-srtf-tie.txt` | Preempted and arriving process tie on remaining time and READY entry: smaller PID wins |
-| `sched-aging-tie-priority-trace.txt` | `./minios sched -a priority --trace tests/sched-aging-tie.txt` | Aging reaches an equal priority (no preemption), then a smaller one (preemption) |
-| `sched-aging-io-priority-trace.txt` | `./minios sched -a priority --trace tests/sched-aging-io.txt` | Aging is kept across I/O                    |
-| `sched-long-line-fcfs.csv` | `./minios sched -a fcfs --csv tests/sched-long-line.txt` | A 6 KB input line (3001 bursts)                     |
-| `sched-intmax-fcfs-cmax.txt` | `./minios sched -a fcfs -c 2147483647 tests/sched-intmax.txt` | `INT_MAX` arrival, bursts and switch cost; results beyond 32 bits |
-| `sched-intmax-fcfs-cmax.csv` | `./minios sched -a fcfs -c 2147483647 --csv tests/sched-intmax.txt` | The same in CSV                       |
-| `sched-intmax-compare.txt` | `./minios sched --compare -q 2147483647 tests/sched-intmax-compare.txt` | Comparison with `INT_MAX` values    |
-
-Expected-output cases must exit with status 0 and write nothing to stderr.
-On failure, the script prints a unified diff (`-` expected, `+` actual).
-
-### Error-handling tests
-
-Each invalid case must:
-- exit with status 1
-- leave stdout empty
-- print exactly one stderr line containing a specific message (for example `Invalid process at line 3`)
-- finish within 30 seconds
-
-The covered cases are:
-- **CLI:** unknown policy and unknown option. `-q` that is `0`, negative, non-numeric or above `INT_MAX`.
-  `-q` without RR. `-c` that is negative, non-numeric or fractional. A missing value after
-  `-a`/`-q`/`-c`. A missing subcommand or input file. Two input files. `--csv` together with `--trace`.
-  `--compare` together with `-a`, `--trace` or `--csv`.
-- **Missing or unreadable input:** a file that does not exist (in normal, `--csv` and `--compare`
-  mode), and a directory given as the input file.
-- **Safety limits** (see [Limits](#limits)):
-  - RR with `-q 1` on `INT_MAX` bursts (`tests/sched-rr-huge.txt`);
-  - `--compare` where only Priority exceeds the limit (stdout stays empty);
-  - 15,000 processes;
-  - 1,000,001 CPU bursts.
+Each invalid case must exit with status 1, leave stdout empty, print exactly one stderr line
+containing a specific message, and finish within 30 seconds:
+- **CLI (§3):** unknown algorithm, also the old name `priority` and `PRIO`; a missing `-a`;
+  `-q` that is 0, negative, non-numeric or above `INT_MAX`; `-c` that is negative, non-numeric,
+  fractional or too large; `--aging` that is 0, negative, non-numeric, fractional or too large,
+  or missing its value; a missing value after `-a`/`-q`/`-c`; an unknown option; two input files;
+  `--compare` with `-a`, `--trace`, `--csv` or `--seed`; the personal-variant line (`hrrn` not
+  implemented yet, `lottery`/`mlfq` not ours, `-c`/`--aging` not allowed there, `--seed` only
+  there, an invalid seed).
+- **Missing or unreadable input** (normal, `--csv` and `--compare` mode) and a directory.
+- **Invalid input files** in `tests/invalid/`: a duplicate PID, a negative arrival, an even burst
+  count, no bursts, a missing priority, a zero or negative burst, a non-numeric value, trailing
+  garbage (`3ms`), a value outside `int`, a PID longer than 31 characters, only comments, and a
+  **negative priority** (new: priorities are ≥ 0).
+- **Safety limits** (see [Limits](#limits)): RR with `-q 1` on `INT_MAX` bursts; prio with
+  `--aging 1` on two INT_MAX priorities (`tests/sched-aging-limit.txt`), alone and in `--compare`
+  (only PRIO exceeds the limit; stdout stays empty); 15,000 processes; 1,000,001 CPU bursts.
 - **Allocation failure** under `ulimit -v` (normal build only).
-- **Output write failure:** stdout redirected to `/dev/full`, short and long output. Here stderr must be
-  exactly `Error writing output` (see [Error test: output write failure](#error-test-output-write-failure-srcschedclic)).
-- **Invalid input files** in `tests/invalid/`:
+- **Output write failure:** stdout redirected to `/dev/full` (short and long output); stderr must
+  be exactly `Error writing output`. Linux's `/dev/full` makes every write fail with `ENOSPC`, so
+  the final `fflush`/`ferror` check in `src/sched/cli.c` must report it.
 
-| Fixture                | Problem                                               |
-|------------------------|-------------------------------------------------------|
-| `duplicate-pid.txt`    | The same PID appears twice                            |
-| `negative-arrival.txt` | Arrival time below 0                                  |
-| `even-bursts.txt`      | Burst list ends with an I/O burst (even count)        |
-| `no-bursts.txt`        | No bursts                                             |
-| `missing-priority.txt` | Only PID and arrival                                  |
-| `zero-burst.txt`       | Burst of length 0                                     |
-| `negative-burst.txt`   | Negative burst                                        |
-| `non-numeric.txt`      | Non-numeric arrival                                   |
-| `trailing-garbage.txt` | Number with trailing characters (`3ms`)               |
-| `int-overflow.txt`     | Value outside the `int` range                         |
-| `pid-too-long.txt`     | PID longer than 31 characters                         |
-| `empty.txt`            | Only comments, no processes                           |
+#### Checking that the tests catch real bugs
 
-## Other Design Decisions
+Each bug was injected into a temporary copy of the repository, outside it, and the Module A suite
+was run on that copy:
 
-The course guide does not fix these points. Each one is documented in the section named in brackets:
+| Injected bug | Detected by |
+|--------------|-------------|
+| No aging floor (priority may go below 0) | the floor and down-to-0 tests (3) |
+| An equal priority preempts | `sched-prio-equal-pid` |
+| Aging on by default (every 5 ticks) | 7 tests (prio without aging, the compare tables) |
+| Byte order (`strcmp`) instead of the natural PID order | the PID-order tests |
+| RR: the expired process enters READY before the arrivals of the same tick | 11 tests, the §4 A5 example among them |
+| The first dispatch is counted as a context switch | 40 tests |
 
-- **Policies:** tie handling for running processes, the aging formula and interval, and strict
-  preemption [Scheduling Rules].
-- **Context switches:** all switch rules [Context Switching].
-- **Output formats:** the trace format [Transition Trace], CSV quoting [CSV Output], and the
-  comparison table [Algorithm Comparison].
-- **Safety limits** [Limits].
-- **Defaults:** `-a` defaults to `fcfs`. If an option is given twice, the last value wins.
-- **Completion time:** a burst whose last tick is `t-1` completes at `t`.
-  Total time runs from 0 to the last completion, so IDLE time before the first arrival counts.
-- **Row order:** the text table lists processes in input order; the CSV lists them in PID order.
-- **Input:**
-  - Priorities may be negative.
-  - Duplicate PIDs, negative arrivals and non-positive bursts are rejected.
-  - A `#` starts a comment anywhere on a line.
+An equal-priority preemption first went undetected: in `sched-prio-equal.txt` the wrongly
+preempted process is dispatched again at once (the pid tie-break picks it), so nothing changes.
+`sched-prio-equal-pid.txt` was added for it: there the newcomer has the smaller pid, so a wrong
+preemption hands it the CPU.
 
 ## Project Status
 
-- Milestone 1 (Module A: CPU Scheduling): **complete**.
-  - FCFS, SJF, SRTF, preemptive Priority with aging, and RR (default quantum 4).
+- Milestone 1 (Module A: CPU Scheduling): **complete**, and aligned with the specification
+  (§3, §4 A1–A5) in Milestone 2.
+  - `fcfs`, `sjf`, `srtf`, `prio` (preemptive, `--aging N`) and `rr` (default quantum 4), as
+    pluggable policies of one simulation loop.
   - CPU/I/O bursts, the five process states, context-switch cost.
-  - Gantt chart, per-process metrics and averages.
+  - Gantt chart in the §4 A5 format, per-process metrics and averages; reproduces the §4 A5
+    worked example.
   - `--trace`, `--csv` and `--compare`.
-  - `make test` / `make asan` with 99 automated tests.
+  - `make test` / `make asan` with 141 automated tests.
+  - The personal scheduling variant (HRRN) is still to be developed (final stage).
 - Milestone 2 (Modules B and C, personal variant generator): **in progress**.
   - Stage 1 (architecture and infrastructure) is done: command dispatch, common helpers,
     Makefile module layout, `make tsan`. See `docs/M2_PLAN.md`.

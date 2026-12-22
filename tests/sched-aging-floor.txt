@@ -1,0 +1,5 @@
+# Aging floor: P2 ages from 2 towards 0 while P1 (priority 0) runs. With
+# --aging 1 it reaches 0 at t=2, equal to P1, and stops there: without the
+# floor it would reach -1 at t=3 and preempt P1.
+P1 0 0 10
+P2 0 2 3

@@ -1,12 +1,12 @@
 Gantt (FCFS):
- [0-1:P1] [1-2:IDLE] [2-3:P1] [3-4:IDLE] [4-5:P2]
+| P1 0-1 | IDLE 1-2 | P1 2-3 | IDLE 3-4 | P2 4-5 |
 
-PID      Waiting Response  Turnaround  Completion
-P1             0        0           3           3
-P2             0        0           1           5
+PID      Arrival Completion Turnaround Waiting Response
+P1             0          3          3       0        0
+P2             4          5          1       0        0
+Average turnaround time: 2.00
 Average waiting time: 0.00
 Average response time: 0.00
-Average turnaround time: 2.00
 CPU utilization: 60.00%
 Throughput: 40.00 processes/100 ticks
 Context switches: 1 (cost 0, overhead 0 ticks)

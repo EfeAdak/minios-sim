@@ -1,13 +1,13 @@
 Gantt (SRTF):
- [0-2:P1] [2-4:CS] [4-6:CS] [6-7:P3] [7-9:CS] [9-12:P2] [12-14:CS] [14-19:P1]
+| P1 0-2 | CS 2-4 | CS 4-6 | P3 6-7 | CS 7-9 | P2 9-12 | CS 12-14 | P1 14-19 |
 
-PID      Waiting Response  Turnaround  Completion
-P1            12        0          19          19
-P2             7        7          10          12
-P3             3        3           4           7
+PID      Arrival Completion Turnaround Waiting Response
+P1             0         19         19      12        0
+P2             2         12         10       7        7
+P3             3          7          4       3        3
+Average turnaround time: 11.00
 Average waiting time: 7.33
 Average response time: 3.33
-Average turnaround time: 11.00
 CPU utilization: 57.89%
 Throughput: 15.79 processes/100 ticks
 Context switches: 4 (cost 2, overhead 8 ticks)

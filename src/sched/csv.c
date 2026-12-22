@@ -8,7 +8,7 @@ static int compare_pid(const void *a, const void *b) {
     const Process *pa = *(const Process *const *)a;
     const Process *pb = *(const Process *const *)b;
 
-    return strcmp(pa->pid, pb->pid);
+    return sched_pid_compare(pa->pid, pb->pid);   // P2 before P10
 }
 
 // RFC 4180: a field containing a comma or double quote is

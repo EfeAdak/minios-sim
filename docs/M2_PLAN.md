@@ -22,8 +22,9 @@ removed the fixed milestone and final deadlines, and the goal is full compliance
 - **Module C** follows §3 and §6 since the Module C compliance stage (see
   [Module C compliance](#module-c-compliance-stage-2-of-the-remaining-tasks)). §6 does not fix the
   exact file and report layouts; ours are documented design decisions.
-- **Module A** (M1) has not been compared with the current specification yet; that is the next,
-  separate stage.
+- **Module A** (M1) follows §3 and §4 A1–A5 since the Module A compliance stage (see
+  [Module A compliance](#module-a-compliance-stage-3-of-the-remaining-tasks)). The personal
+  scheduling variant (HRRN) is developed in the final stage.
 - The requirements that were known earlier from the course guide are listed under
   [Known requirements](#known-requirements-from-the-course-guide).
 
@@ -31,8 +32,8 @@ removed the fixed milestone and final deadlines, and the goal is full compliance
 
 Every M2 feature is implemented; what remains is compliance with the specification and the
 submission. The tasks below are done in this order, each as a separate stage with its own review
-and commit. Step 1 is done and committed; step 2 is done (awaiting review and commit); the
-others have not been started.
+and commit. Steps 1 and 2 are done and committed; step 3 is done (awaiting review and commit);
+the others have not been started.
 
 1. **Module B compliance (§5): done.** The `sync` command syntax, options, outputs and event logs
    of B1–B4 follow the specification; `tests/run-sync-tests.sh`, the awk log checkers, the
@@ -46,10 +47,11 @@ others have not been started.
    [Open questions](#open-questions) are settled. Still open, for the final report: the personal
    Banker request prediction, made by hand **before** the program is run on it (not done yet).
    See [Module C compliance](#module-c-compliance-stage-2-of-the-remaining-tasks).
-3. **Module A compliance.** Compare the M1 scheduler (`sched`) with the current specification,
-   and fix any difference in commands, input format, output or metrics. This is the one stage
-   that may change M1 behaviour on purpose. Every such change must be listed, and its expected
-   files updated deliberately; everything else must stay byte for byte identical.
+3. **Module A compliance (§3, §4): done.** The M1 scheduler was compared with §3 and §4 A1–A5;
+   every difference is fixed and listed in
+   [Module A compliance](#module-a-compliance-stage-3-of-the-remaining-tasks). The M1 expected
+   files were converted to the new layout without changing a value; new behaviour has new
+   hand-computed tests, the §4 A5 worked example among them.
 4. **M2 final review and clean-clone check.**
    - Review the README, this plan and the evidence files against the code.
    - Run `make clean`, `make`, `make test`, `make asan` and `make tsan` in a fresh clone of
@@ -62,6 +64,7 @@ others have not been started.
 
 | Area | Item | Description |
 |------|------|-------------|
+| Module A | Scheduler | `sched -a fcfs\|sjf\|srtf\|prio\|rr`, `--aging N`, `--compare`; aligned with §3/§4 (**done**); HRRN variant in the final stage |
 | Module B | B1 | Race condition (`sync race`): mutex-protected default and `--unsafe` (**done**) |
 | Module B | B2 | Custom counting semaphore `csem_t` and the bounded buffer on top of it (`sync pc`) (**done**) |
 | Module B | B3 | Dining Philosophers (`sync philo`): naive, resource ordering, N−1 waiter (**done**) |
@@ -136,6 +139,40 @@ N forks, so one of them can always eat); hold-and-wait, mutual exclusion and no 
   62 customers (one thread each) and 62 chairs.
 - The report layouts around the specified lines (headers, summaries, the per-philosopher table).
 
+## Module A compliance (stage 3 of the remaining tasks)
+
+The M1 scheduler was compared with §3 and §4 A1–A5. The simulation rules (tick order, ties,
+context-switch counting, metrics) already matched; the differences were in the interface, the
+output layout, aging and the PID order.
+
+| Area | M1 | Specification | Change |
+|------|----|---------------|--------|
+| Algorithm name | `-a priority` | `-a prio` | `prio`; `priority` is rejected like any unknown name |
+| `-a` | optional, default fcfs | required (§3) | required; a missing `-a` gives the usage line |
+| Aging | always on, every 5 ticks, no lower bound | `--aging N`, one level per N ticks in READY, minimum 0 | `--aging N` (1..INT_MAX), off without it, floor 0; the tick-skipping inverse respects the floor |
+| Priorities | any `int` | lower number = higher priority, minimum 0 | negative priorities rejected as malformed input |
+| `-q` / `--aging` | `-q` only with rr | `[-q]` and `[--aging N]` on the command line of every algorithm | accepted with every algorithm, used by rr / prio only |
+| `--trace` + `--csv` | rejected | both optional flags; `--csv` prints only the rows | accepted: CSV only |
+| Variant line | — | `-a hrrn\|lottery\|mlfq [-q] [--seed S]` | recognized; "not implemented yet" (hrrn, final stage) or "not implemented" (not ours), exit 1 |
+| Architecture | one loop with `if (policy == …)` branches | pluggable policy (struct of function pointers) | `SchedPolicyOps` (`pick_next`, `preempts`, `on_tick`, `ticks_to_preempt`, `time_sliced`); the loop calls only the hooks |
+| Gantt | ` [0-2:P1] [2-4:P2]` | `\| P1 0-2 \| P2 2-4 \|` | §4 A5 format (`IDLE`, `CS`) |
+| Trace | table with Tick/PID/From/To/Event | `t=5 P2 READY -> RUNNING` | §4 A2 format |
+| Table and averages | Waiting, Response, Turnaround, Completion; averages waiting first | arrival, completion, turnaround, waiting, response; averages of turnaround, waiting, response | §4 order (the CSV order) |
+| PID order | `strcmp` (P10 before P2) | "smaller pid" | natural order (P2 before P10) in admissions, tie-breaks and CSV rows |
+| Worked example | — | §4 A5 RR q=2 | `tests/sched-spec-rr.txt`, reproduced byte for byte (text, trace, CSV) |
+
+Kept unchanged: the integer-overflow handling (64-bit times), the tick skipping, the safety limits
+and every error check of M1. Every M1 expected file was converted to the new layout mechanically;
+all of them are reproduced, also the prio ones (run with `--aging 5`, the M1 interval), so the
+floor at 0 changed none of them.
+
+**Design decisions** (not fixed by §4; documented in the README, "Module A: Design decisions"):
+aging is cumulative over the whole READY time and not reset after dispatch, applied after the
+burst end and before the preemption check; equal values never preempt; the natural PID order
+(non-numeric parts by byte, leading zeros by byte); the context-switch details (READY during the
+switch, response to the first executed tick); the report layout around the §4 lines
+(`CPU utilization` with 2 decimals); `-c` and `--aging` accepted by `--compare` as extensions.
+
 ## Module C compliance (stage 2 of the remaining tasks)
 
 The provisional Module C was compared with §3 and §6. The algorithms (`banker.c`, `detect.c`)
@@ -179,13 +216,13 @@ status.
 
 | Command | Entry point | Usage text |
 |---------|-------------|------------|
-| `sched` | `sched_command()` in `src/sched/cli.c` (moved unchanged from the old `main()`) | `SCHED_USAGE` in `src/sched/sched.h` |
+| `sched` | `sched_command()` in `src/sched/cli.c` (moved from the old `main()`; §3 command lines since the Module A compliance stage) | `SCHED_USAGE` in `src/sched/sched.h` (short form; the full §3 lines are `SCHED_USAGE_RUN`, `_VARIANT`, `_COMPARE`) |
 | `sync`  | `sync_command()` in `src/sync/cli.c` | `SYNC_USAGE` in `src/sync/sync.h` |
 | `deadlock` | `deadlock_command()` in `src/deadlock/cli.c` | `DEADLOCK_USAGE` in `src/deadlock/deadlock.h` |
 | `variant` | `variant_command()` in `src/variant/cli.c` | `VARIANT_USAGE` in `src/variant/variant.h` |
 
 - With a missing or unknown command, `main()` prints **one** usage line built from every row,
-  separated by ` | `. The `sched` command's own messages and outputs are unchanged.
+  separated by ` | `.
 - Adding a module command takes three steps: declare `xxx_command()` and `XXX_USAGE` in the
   module header, add one row to `commands`, and add the sources to the module's Makefile variable.
 
@@ -237,7 +274,7 @@ src/
 ├── common/
 │   ├── util.h          limits, int parsing, monotonic clock, sleep  (done)
 │   └── util.c                                                       (done)
-├── sched/              Module A, M1                                 (done; cli.c split out)
+├── sched/              Module A (M1; §3/§4: cli.c, pluggable policies.c) (done)
 ├── sync/               Module B
 │   ├── sync.h          entry point, usage texts, B1–B4 API, time budget (done)
 │   ├── cli.c           §5 option parsing and output (race, pc, philo, barber; rw/smokers) (done)
@@ -514,9 +551,9 @@ common (done) ──┬── B1 counter (done)
 ```
 
 Order: B1 (done) → B2 (done) → B3 (done) → B4 (done) → Banker (done) →
-Detection/recovery (done) → Variant generator (done) → Module B compliance (done). Next, as
-separate stages, see [Remaining tasks](#remaining-tasks): Module C compliance → Module A
-compliance → final review and clean-clone check → `m2` tag and submission.
+Detection/recovery (done) → Variant generator (done) → Module B compliance (done) → Module C
+compliance (done) → Module A compliance (done). Next, see [Remaining tasks](#remaining-tasks):
+final review and clean-clone check → `m2` tag and submission.
 
 ## Test strategy
 
@@ -527,6 +564,11 @@ General rules, inherited from M1:
 - Each behaviour gets a few deliberate cases, not thousands of random runs.
 
 Per area:
+- **Module A (scheduler):** hand-computed expected outputs compared with `diff`, the §4 A5 worked
+  example (text, trace, CSV) and the course guide's FCFS + I/O example among them; aging (off, N =
+  1, 5, INT_MAX, the floor 0, reaching 0, equal priorities), the natural PID order and the §3
+  command line have dedicated cases; injected bugs (no floor, equal-priority preemption, aging on
+  by default, byte PID order, wrong same-tick order, first dispatch counted) are all detected.
 - **Deterministic modules (Banker, detection, variant generator):** small fixtures with
   hand-computed expected outputs, compared with `diff`. The tie rules above get dedicated cases.
   The §6 Banker check case is its own fixture (`bank-spec-check.txt`), with an expected output

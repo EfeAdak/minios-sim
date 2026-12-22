@@ -1,0 +1,7 @@
+# Equal priority never preempts (only a strictly better one does): P2
+# arrives at 2 with P1's priority 2 and waits. P3 (priority 1) preempts P1
+# at 3. At 4, P1 and P2 tie on priority 2: P2 entered READY earlier (2,
+# P1 at 3), so P2 runs first. prio without aging.
+P1 0 2 5
+P2 2 2 3
+P3 3 1 1

@@ -79,18 +79,19 @@ void trace_print(const TraceLog *log, const char *policy) {
         return;
 
     printf("\nTrace (%s):\n", policy);
-    printf("%4s  %-8s %-10s  %-10s  %s\n",
-           "Tick", "PID", "From", "To", "Event");
 
+    // Every state transition exactly in the format of §4 A2,
+    // "t=5 P2 READY -> RUNNING". A context switch (-c) changes no state;
+    // it is shown as "t=3 P2 switch-start" (the switch to P2 begins) and
+    // "t=4 P2 switch-cancel" (P2 was preempted before it ran).
     for (size_t i = 0; i < log->count; ++i) {
         const TraceEvent *e = &log->events[i];
-        int sw = is_switch_event(e->type);
 
-        printf("%4lld  %-8s %-10s  %-10s  %s\n",
-               e->tick, e->pid,
-               sw ? "-" : state_name(e->from),
-               sw ? "-" : state_name(e->to),
-               event_name(e->type));
+        if (is_switch_event(e->type))
+            printf("t=%lld %s %s\n", e->tick, e->pid, event_name(e->type));
+        else
+            printf("t=%lld %s %s -> %s\n", e->tick, e->pid,
+                   state_name(e->from), state_name(e->to));
     }
 
     if (log->failed)

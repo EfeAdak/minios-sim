@@ -1,0 +1,7 @@
+# PID order (natural order): all arrive at 0 with equal bursts and
+# priorities, so every tie goes to the smaller pid: B, P1, P2, P10
+# (not the byte order B, P1, P10, P2). Listed in a different order.
+P10 0 1 2
+P2 0 1 2
+B 0 1 2
+P1 0 1 2

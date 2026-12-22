@@ -1,0 +1,4 @@
+# Aging down to 0: P2 (priority 2) ages while P1 (priority 1) runs; with
+# --aging 1 it reaches 0 < 1 at t=2 and preempts P1.
+P1 0 1 10
+P2 0 2 3

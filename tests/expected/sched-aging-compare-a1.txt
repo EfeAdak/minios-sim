@@ -1,0 +1,7 @@
+Comparison (RR quantum 4, context-switch cost 0, prio aging every 1 ticks):
+Algorithm  Avg Turnaround  Avg Waiting  Avg Response  CPU Util %  Throughput  Context Switches
+FCFS                12.50         6.00          6.00      100.00       15.38                 1
+SJF                  7.00         0.50          0.50      100.00       15.38                 1
+SRTF                 7.00         0.50          0.50      100.00       15.38                 1
+PRIO                 8.00         1.50          1.00      100.00       15.38                 2
+RR                   9.00         2.50          2.00      100.00       15.38                 2

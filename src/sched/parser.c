@@ -171,9 +171,12 @@ int sched_load_processes(
         if (!token || parse_int(token, &p.arrival)
             || p.arrival < 0) goto invalid;
 
+        // Priority 0 is the highest (§4 A1); aging never goes below 0
+        // (§4 A3), so a negative priority is malformed input.
         token = strtok(NULL, sep);
         if (!token ||
-            parse_int(token, &p.original_priority)) goto invalid;
+            parse_int(token, &p.original_priority) ||
+            p.original_priority < 0) goto invalid;
 
         p.current_priority = p.original_priority;
 
